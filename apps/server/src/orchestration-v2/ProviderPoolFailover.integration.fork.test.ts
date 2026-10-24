@@ -36,7 +36,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import { ProviderPoolCatalog } from "./ProviderPoolCatalog.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
-import { limitRecoveryCommand } from "./UsageLimitRecoveryWorker.ts";
+import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 import * as ModelManifest from "../provider/ModelManifest.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import { withProviderPools } from "../provider/providerPoolSnapshot.ts";
@@ -376,8 +376,22 @@ const makeAdvancingClock = (clock: Clock.Clock) => {
   };
 };
 
-const awaitRunStatus = (threadId: ThreadId, status: "completed" | "failed" | "running") =>
-  awaitEvent(threadId, (event) => event.type === "run.updated" && event.payload.status === status);
+/**
+ * A run's turn-end checkpoint capture repeats its `completed` update, so a wait for a later run that
+ * starts before the capture commits names that run's ordinal.
+ */
+const awaitRunStatus = (
+  threadId: ThreadId,
+  status: "completed" | "failed" | "running",
+  ordinal?: number,
+) =>
+  awaitEvent(
+    threadId,
+    (event) =>
+      event.type === "run.updated" &&
+      event.payload.status === status &&
+      (ordinal === undefined || event.payload.ordinal === ordinal),
+  );
 
 /** The adapter records the start, and reads its fault, before the turn reports running. */
 const awaitProviderTurnRunning = (threadId: ThreadId) =>
@@ -416,7 +430,7 @@ it.live("moves a limited Claude turn to the other account with a summary handoff
         yield* sendMessage(threadId, "second");
         yield* Deferred.succeed(hold, undefined);
         yield* Fiber.join(firstCompleted);
-        const secondCompleted = yield* awaitRunStatus(threadId, "completed");
+        const secondCompleted = yield* awaitRunStatus(threadId, "completed", 2);
         yield* Ref.update(state, (current) => ({ ...current, holdTurn: null }));
         yield* Fiber.join(secondCompleted);
         yield* worker.drain();
@@ -776,7 +790,7 @@ it.live("starts a queued run on its pinned account when no pool member is eligib
         );
         yield* Deferred.succeed(hold, undefined);
         yield* Fiber.join(firstCompleted);
-        const queuedCompleted = yield* awaitRunStatus(threadId, "completed");
+        const queuedCompleted = yield* awaitRunStatus(threadId, "completed", 2);
         yield* Ref.update(state, (current) => ({ ...current, holdTurn: null }));
         yield* Fiber.join(queuedCompleted);
         yield* worker.drain();
@@ -877,9 +891,12 @@ const limitBehindQueue = (input: {
       yield* sendMessage(threadId, "queued");
       yield* Ref.update(state, (current) => ({ ...current, failNextStart: resetAt }));
       const failed = yield* awaitRunStatus(threadId, "failed");
+      const queuedCompleted = yield* awaitRunStatus(threadId, "completed", 3);
       yield* Deferred.succeed(hold, undefined);
       yield* Fiber.join(failed);
       yield* worker.drain();
+      // The queue starts in a reaction to the failed run, so wait for the one that should move.
+      if (input.pooled) yield* Fiber.join(queuedCompleted);
       return {
         projection: yield* orchestrator.getThreadProjection(threadId),
         shell: yield* orchestrator.getThreadShell(threadId),
@@ -915,8 +932,7 @@ const limitBehindQueue = (input: {
     const error = projection.turnItems.find((item) => item.type === "error");
     return {
       resetAt,
-      runs: projection.runs.map((run) => run.status),
-      startedTurns: (yield* Ref.get(state)).started.length,
+      runs: projection.runs.map((run) => [run.status, run.providerInstanceId]),
       limitedRunAttempts: projection.attempts.filter((attempt) => attempt.runId === limitedRun?.id)
         .length,
       errorResetAt: error?.type === "error" ? error.failure.resetAt : null,
@@ -926,41 +942,52 @@ const limitBehindQueue = (input: {
     };
   });
 
-it.live("fails a pooled run like an unpooled one when the failover dispatch fails", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const pooledDispatches = yield* Ref.make(0);
-      const unpooledDispatches = yield* Ref.make(0);
-      const { resetAt: pooledResetAt, ...pooled } = yield* limitBehindQueue({
-        name: "pool-failover-dispatch-fails",
-        pooled: true,
-        failoverDispatches: pooledDispatches,
-      });
-      const { resetAt: unpooledResetAt, ...unpooled } = yield* limitBehindQueue({
-        name: "pool-failover-dispatch-fails-unpooled",
-        pooled: false,
-        failoverDispatches: unpooledDispatches,
-      });
+it.live(
+  "fails a pooled run like an unpooled one when the failover dispatch fails, but not its queue",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const pooledDispatches = yield* Ref.make(0);
+        const unpooledDispatches = yield* Ref.make(0);
+        const { resetAt: pooledResetAt, ...pooled } = yield* limitBehindQueue({
+          name: "pool-failover-dispatch-fails",
+          pooled: true,
+          failoverDispatches: pooledDispatches,
+        });
+        const { resetAt: unpooledResetAt, ...unpooled } = yield* limitBehindQueue({
+          name: "pool-failover-dispatch-fails-unpooled",
+          pooled: false,
+          failoverDispatches: unpooledDispatches,
+        });
 
-      assert.equal(yield* Ref.get(pooledDispatches), 1);
-      assert.equal(yield* Ref.get(unpooledDispatches), 0);
-      // With a healthy sibling the pool has no earliest reset, so the run keeps its own.
-      assert.deepEqual(pooled, {
-        runs: ["completed", "failed", "queued"],
-        startedTurns: 2,
-        limitedRunAttempts: 1,
-        errorResetAt: pooledResetAt,
-        shellResetAt: pooledResetAt,
-        cooldown: pooledResetAt,
-      });
-      assert.deepEqual(unpooled, {
-        ...pooled,
-        errorResetAt: unpooledResetAt,
-        shellResetAt: unpooledResetAt,
-        cooldown: unpooledResetAt,
-      });
-    }),
-  ),
+        assert.equal(yield* Ref.get(pooledDispatches), 1);
+        assert.equal(yield* Ref.get(unpooledDispatches), 0);
+        // With a healthy sibling the pool has no earliest reset, so the run keeps its own. The queued
+        // message still moves to that sibling, and its turn clears the thread's limit.
+        assert.deepEqual(pooled, {
+          runs: [
+            ["completed", first],
+            ["failed", first],
+            ["completed", second],
+          ],
+          limitedRunAttempts: 1,
+          errorResetAt: pooledResetAt,
+          shellResetAt: null,
+          cooldown: pooledResetAt,
+        });
+        assert.deepEqual(unpooled, {
+          runs: [
+            ["completed", first],
+            ["failed", first],
+            ["queued", first],
+          ],
+          limitedRunAttempts: 1,
+          errorResetAt: unpooledResetAt,
+          shellResetAt: unpooledResetAt,
+          cooldown: unpooledResetAt,
+        });
+      }),
+    ),
 );
 
 it.live("fails a delegated child over before its parent hears of the limit", () =>

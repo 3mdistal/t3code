@@ -50,7 +50,10 @@ import { readProviderAuthCallbackMode } from "../settings/providerSignInRouting"
 import { Button, InlineButton } from "../ui/button";
 import { Input } from "../ui/input";
 
-type ComputerSettings = Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides">;
+type ComputerSettings = Pick<
+  ServerSettings,
+  "providerInstances" | "projectSettingsOverrides" | "providerPools" // fork: see FORK.md.
+>;
 type Platform = "darwin" | "linux" | "windows" | "unknown";
 
 const QUIET = { reportFailure: false, reportDefect: false } as const;

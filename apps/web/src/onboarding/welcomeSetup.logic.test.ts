@@ -69,14 +69,16 @@ function auth(overrides: Partial<ProviderAuthState>): ProviderAuthState {
   };
 }
 
-function settingsWith(
-  config: unknown,
-): Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides"> {
+function settingsWith(config: unknown): Pick<
+  ServerSettings,
+  "providerInstances" | "projectSettingsOverrides" | "providerPools" // fork: see FORK.md.
+> {
   return {
     providerInstances: {
       [ProviderInstanceId.make("codex")]: { driver: ProviderDriverKind.make("codex"), config },
     },
     projectSettingsOverrides: {},
+    providerPools: {}, // fork: see FORK.md.
   };
 }
 
