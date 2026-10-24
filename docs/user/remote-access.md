@@ -47,6 +47,21 @@ A host can have multiple routes (LAN, Tailscale, VPN, public URL, SSH, T3 Connec
 
 Routes T3 Code finds for a machine you added through T3 Connect still sign in through T3 Connect, so they stop working if T3 Connect is unreachable. To make one independent, choose **Pair directly** on that route while you are connected through T3 Connect. The button appears only when the machine runs a T3 Code version that supports it; update the machine if you don't see it. The host then lists this device under **Sharing & access** like any paired device, and you can revoke it there. Signing out of T3 Connect, or switching accounts, removes these routes from the device.
 
+### Memory and CPU limits
+
+On Windows and macOS, each machine watches its own memory and CPU. When a machine
+runs low, work that agents and scheduled tasks start waits in its thread's queue,
+with a notice explaining why. Messages you send yourself from the app always start.
+Held work then starts on its own, one thread at a time, oldest first, once the
+machine has room again. Choose **Resume** in a thread's composer to start its work now.
+
+To let one thread's agents launch work anyway, send `launch anyway` in that thread.
+It counts while it's your latest message there.
+
+When memory is critically low, T3 also stops the newest running turn every 30 seconds
+until memory recovers. It skips turns waiting for your answer. A stopped thread
+continues later from where it was interrupted.
+
 ### Tailscale HTTPS
 
 Join both devices to a tailnet with [MagicDNS and HTTPS certificates](https://tailscale.com/docs/how-to/set-up-https-certificates) enabled (on Linux, grant [operator permission](https://tailscale.com/docs/reference/troubleshooting/linux/linux-operator-permission)).
