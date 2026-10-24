@@ -94,6 +94,7 @@ import {
 } from "@t3tools/provider-core/server/subagentProjection";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { idleSessionsToClose } from "../resourceLimits/policy.ts"; // fork: limits, see FORK.md.
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 
@@ -353,6 +354,14 @@ export interface ProviderSessionManagerV2Shape {
   readonly subscribePromptSuggestion: (
     threadId: ThreadId,
   ) => Stream.Stream<OrchestrationV2PromptSuggestion>;
+  /**
+   * fork: limits, see FORK.md. Closes idle sessions now, oldest first, to free memory. A session
+   * is idle with no turn running and no background work pending; one attached to a `keepThreadIds`
+   * thread (waiting on Alice) stays. Resolves to the ids it released.
+   */
+  readonly releaseIdleSessions?: (input: {
+    readonly keepThreadIds: ReadonlySet<ThreadId>;
+  }) => Effect.Effect<ReadonlyArray<ProviderSessionId>>;
 }
 
 export class ProviderSessionManagerV2 extends Context.Service<
@@ -380,6 +389,8 @@ interface LiveSessionEntry {
   readonly requestIdleRelease: Deferred.Deferred<void> | undefined;
   readonly superseded: Deferred.Deferred<void> | undefined;
   readonly busyTurns: ReadonlySet<string>;
+  // fork: limits, see FORK.md. When the session last went idle or saw activity.
+  readonly lastActivityAtMs: number;
   readonly idleFiber: Fiber.Fiber<unknown, unknown> | null;
   readonly pinnedSinceMs: number | null;
   /** Keyed by native thread: a fresh session leaves the replaced one to unload on its own timer. */
@@ -2111,6 +2122,7 @@ export const layerWithOptions = (
           return;
         }
 
+        const lastActivityAtMs = yield* Clock.currentTimeMillis; // fork: limits, see FORK.md.
         // A pending update can skip the timer. Register the checking fiber before it can release.
         yield* Effect.gen(function* () {
           const idleFiber = yield* Effect.fiber;
@@ -2123,6 +2135,7 @@ export const layerWithOptions = (
             updated.set(key, {
               ...latestEntry,
               idleFiber,
+              lastActivityAtMs, // fork: limits, see FORK.md.
               ...(options?.providerActivity === true ? { pinnedSinceMs: null } : {}),
             });
             return [latestEntry.idleFiber, updated] as const;
@@ -3838,6 +3851,7 @@ export const layerWithOptions = (
               const shared =
                 runtime.providerSession.capabilities.sessions
                   .supportsMultipleProviderThreadsPerSession;
+              const openedAtMs = yield* Clock.currentTimeMillis; // fork: limits, see FORK.md.
               const entry: LiveSessionEntry = {
                 attachedThreadIds: new Set([input.threadId]),
                 loadedProviderThreadKeyByThread: new Map(),
@@ -3858,6 +3872,7 @@ export const layerWithOptions = (
                 requestIdleRelease,
                 superseded,
                 busyTurns: new Set(),
+                lastActivityAtMs: openedAtMs, // fork: limits, see FORK.md.
                 idleFiber: null,
                 pinnedSinceMs: null,
                 idleThreadUnloads: new Map(),
@@ -3924,6 +3939,40 @@ export const layerWithOptions = (
           Ref.get(sessions).pipe(
             Effect.map((current) => current.has(sessionKey(providerSessionId))),
           ),
+        // fork: limits, see FORK.md.
+        releaseIdleSessions: Effect.fn("ProviderSessionManager.releaseIdleSessions")(
+          function* (input) {
+            const released: Array<ProviderSessionId> = [];
+            const sessionsNow = (yield* Ref.get(sessions)).values();
+            for (const entry of idleSessionsToClose(sessionsNow, input.keepThreadIds)) {
+              const pendingWork =
+                entry.runtime.hasPendingBackgroundWork === undefined
+                  ? false
+                  : yield* entry.runtime.hasPendingBackgroundWork.pipe(
+                      Effect.catchCause(() => Effect.succeed(true)),
+                    );
+              if (pendingWork) continue;
+              // Every change to a session replaces its entry, so this keeps one that started a turn,
+              // went idle again or saw activity since the list was read.
+              const key = sessionKey(entry.runtime.providerSessionId);
+              const exit = yield* Effect.exit(
+                releaseEntry({
+                  providerSessionId: entry.runtime.providerSessionId,
+                  reason: "idle_timeout",
+                  detail: "Closed early to free memory.",
+                  keepIf: Ref.get(sessions).pipe(Effect.map((current) => current.get(key) !== entry)),
+                }),
+              );
+              if (
+                Exit.isSuccess(exit) &&
+                !(yield* Ref.get(sessions)).has(sessionKey(entry.runtime.providerSessionId))
+              ) {
+                released.push(entry.runtime.providerSessionId);
+              }
+            }
+            return released;
+          },
+        ),
         get: Effect.fn("ProviderSessionManager.get")(
           function* (providerSessionId) {
             const entry = (yield* Ref.get(sessions)).get(sessionKey(providerSessionId));
