@@ -39,6 +39,8 @@ CODEX_HOME=~/.codex_personal codex login
 
 To switch accounts mid-thread, pick another compatible Codex instance sharing the same **CODEX_HOME path** from the model picker.
 
+To show your accounts as one entry in the model picker, pool them in **Settings → Account pools**. Pooled ChatGPT accounts that share a Codex home resume the same thread natively when a turn moves between them. An account with its own Codex home, such as Traex, continues from a summary of the conversation instead.
+
 ## Features and options
 
 - **Image generation**: Supported when your Codex version, model, and account allow it. If disabled in Codex config, add `-c features.image_generation=true` to the instance's **Launch arguments** (applies to new sessions).

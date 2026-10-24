@@ -92,6 +92,7 @@ describe("searchSettings", () => {
           canManageLocalBackend: false,
           isWslSettingsRowVisible: false,
           hasThreadAutoSettlement: false,
+          hasProviderPools: false, // fork: see FORK.md.
           hasMcpGatewayEnvironment: enabled,
         }),
       ).map((item) => item.to);
@@ -119,6 +120,7 @@ describe("searchSettings", () => {
       canManageLocalBackend: false,
       isWslSettingsRowVisible: false,
       hasThreadAutoSettlement: false,
+      hasProviderPools: false,
     });
 
     const gatedIds = new Set<string>([
