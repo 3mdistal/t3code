@@ -151,7 +151,7 @@ function SettingsContentLayout() {
   const pathname = useRenderedSettingsPathname();
   const { search, environment } = useSettingsScope();
   const contentScopeKey =
-    pathname === "/settings/diagnostics" ||
+    pathname === "/settings/diagnostics" || // fork: see FORK.md.
     pathname === "/settings/providers" ||
     pathname === "/settings/account-pools"
       ? environment?.environmentId
@@ -196,7 +196,7 @@ function SettingsRouteLayout() {
       singleEnvironment={
         pathname === "/settings/providers" ||
         pathname === "/settings/secrets" ||
-        pathname === "/settings/account-pools"
+        pathname === "/settings/account-pools" // fork: see FORK.md.
       }
       deviceOnly={SETTINGS_DEVICE_ONLY_PATHS.has(pathname)}
       onChange={(next) => {
