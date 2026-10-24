@@ -6,45 +6,47 @@ name: Mobile Nitro CD
 # that leaves the iOS app's native inputs and JavaScript bundle as the last
 # upload had them uploads nothing.
 on:
-  push:
-    branches: [main]
-    paths:
-      - apps/mobile-nitro/**
-      - packages/**
-      - patches/**
-      - package.json
-      - pnpm-lock.yaml
-      - pnpm-workspace.yaml
-      - apps/mobile/gt.config.json
-      - apps/mobile/src/i18n/translations/**
-      - apps/mobile/assets/**
-      - apps/mobile/deps/**
-      - apps/mobile/src/features/browser/preview-stream.browser.ts
-      - apps/mobile/src/features/devices/device-stream.browser.ts
-      - apps/mobile/modules/t3-highlights/**
-      - apps/mobile/modules/t3-terminal/**
-      - apps/mobile/modules/t3-preview-tunnel/ios/T3SocksListener.swift
-      - native/libghostty-vt/**
-      - .github/workflows/mobile-nitro-cd.yml
-      - .github/scripts/asc-next-build-number.*
-  workflow_dispatch:
-    inputs:
-      platform:
-        description: Platform to build
-        required: true
-        default: ios
-        type: choice
-        options: [ios, android, all]
-      build_number:
-        description: Optional iOS CURRENT_PROJECT_VERSION override (leave empty to auto-increment via App Store Connect)
-        required: false
-        default: ""
-        type: string
-      upload:
-        description: Upload the iOS build to TestFlight (off archives only, to check or time the build)
-        required: false
-        default: true
-        type: boolean
+  # fork: upstream's triggers, commented out so this never runs on the fork (see FORK.md):
+  # push:
+  #   branches: [main]
+  #   paths:
+  #     - apps/mobile-nitro/**
+  #     - packages/**
+  #     - patches/**
+  #     - package.json
+  #     - pnpm-lock.yaml
+  #     - pnpm-workspace.yaml
+  #     - apps/mobile/gt.config.json
+  #     - apps/mobile/src/i18n/translations/**
+  #     - apps/mobile/assets/**
+  #     - apps/mobile/deps/**
+  #     - apps/mobile/src/features/browser/preview-stream.browser.ts
+  #     - apps/mobile/src/features/devices/device-stream.browser.ts
+  #     - apps/mobile/modules/t3-highlights/**
+  #     - apps/mobile/modules/t3-terminal/**
+  #     - apps/mobile/modules/t3-preview-tunnel/ios/T3SocksListener.swift
+  #     - native/libghostty-vt/**
+  #     - .github/workflows/mobile-nitro-cd.yml
+  #     - .github/scripts/asc-next-build-number.*
+  # workflow_dispatch:
+  #   inputs:
+  #     platform:
+  #       description: Platform to build
+  #       required: true
+  #       default: ios
+  #       type: choice
+  #       options: [ios, android, all]
+  #     build_number:
+  #       description: Optional iOS CURRENT_PROJECT_VERSION override (leave empty to auto-increment via App Store Connect)
+  #       required: false
+  #       default: ""
+  #       type: string
+  #     upload:
+  #       description: Upload the iOS build to TestFlight (off archives only, to check or time the build)
+  #       required: false
+  #       default: true
+  #       type: boolean
+  workflow_call:
 
 permissions:
   contents: read
