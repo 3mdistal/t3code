@@ -3,8 +3,8 @@ import {
   isProviderWorkspaceSnapshotCurrent,
   isProviderWorkspaceSnapshotPending,
   ProviderDriverKind,
-  providerPoolDriver,
-  type IsoDateTime,
+  providerPoolDriver, // fork: see FORK.md.
+  type IsoDateTime, // fork: see FORK.md.
   type ProviderInstanceId,
   type ProviderRuntimeModeLimit,
   type SecretReference,
@@ -38,10 +38,10 @@ import * as ModelManifest from "./ModelManifest.ts";
 import { applyProviderCompatibility } from "./providerCompatibility.ts";
 import * as ServerConfig from "../config.ts";
 import { refreshPathFromLoginShell, refreshWindowsPath } from "../os-jank.ts";
-import * as ServerSettings from "../serverSettings.ts";
+import * as ServerSettings from "../serverSettings.ts"; // fork: see FORK.md.
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
-import { withProviderPools } from "./providerPoolSnapshot.ts";
+import { withProviderPools } from "./providerPoolSnapshot.ts"; // fork: see FORK.md.
 import {
   hydrateCachedProvider,
   isCachedProviderCorrelated,
@@ -66,9 +66,10 @@ export type ProviderMaintenanceActionKind = "update";
 export class ProviderRegistry extends Context.Service<
   ProviderRegistry,
   {
-    /** Real instances only. Refresh, maintenance, and usage reports never meet a pool. */
+    /** fork: real instances only; refresh, maintenance, and usage reports never meet a pool. */
     readonly getProviders: Effect.Effect<ReadonlyArray<ServerProvider>>;
 
+    // fork: account pools, see FORK.md.
     /**
      * `getProviders` plus one virtual entry per active account pool, with the
      * members stamped. The only list transports and MCP may read.
@@ -500,7 +501,7 @@ export const layer = Layer.effect(
     const instanceRegistryMutator =
       yield* ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator;
     const manifestService = yield* ModelManifest.ModelManifest;
-    const serverSettings = yield* ServerSettings.ServerSettingsService;
+    const serverSettings = yield* ServerSettings.ServerSettingsService; // fork: see FORK.md.
     const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
     const serviceScope = yield* Effect.scope;
     const config = yield* ServerConfig.ServerConfig;
@@ -532,7 +533,7 @@ export const layer = Layer.effect(
       }
     }
 
-    const bootNowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const bootNowMs = DateTime.toEpochMillis(yield* DateTime.now); // fork: see FORK.md.
     const bootProviders = yield* Effect.forEach(
       bootSources,
       (source, index) =>
@@ -568,7 +569,7 @@ export const layer = Layer.effect(
                   cachedDriver: cachedProvider.driver ?? null,
                 }).pipe(Effect.as(placeholder));
               }
-              return Effect.succeed(hydrateCachedProvider({ ...correlation, nowMs: bootNowMs }));
+              return Effect.succeed(hydrateCachedProvider({ ...correlation, nowMs: bootNowMs })); // fork: see FORK.md.
             }),
           );
         }),
@@ -580,7 +581,7 @@ export const layer = Layer.effect(
         ),
       ),
     );
-    // The instance owns its cooldown; the next probe would otherwise publish
+    // fork: the instance owns its cooldown; the next probe would otherwise publish
     // without the one the cache carried across the restart.
     for (const cached of bootProviders) {
       const instance = bootInstances.find(
@@ -940,6 +941,7 @@ export const layer = Layer.effect(
       return yield* refreshInstance(defaultInstanceIdForDriver(provider));
     });
 
+    // fork: refreshing a pool refreshes its accounts, see FORK.md.
     const providerPools = serverSettings.getSettings.pipe(
       Effect.map((settings) => settings.providerPools),
       Effect.orDie,
@@ -950,7 +952,7 @@ export const layer = Layer.effect(
     ) => Effect.Effect<ReadonlyArray<ServerProvider>> = Effect.fn("refreshInstance")(function* (
       instanceId: ProviderInstanceId,
     ) {
-      const poolDriver = providerPoolDriver(instanceId);
+      const poolDriver = providerPoolDriver(instanceId); // fork: see FORK.md.
       if (poolDriver !== null) {
         const members = (yield* providerPools)[poolDriver]?.memberInstanceIds ?? [];
         yield* Effect.forEach(members, refreshInstance, {
@@ -1607,6 +1609,7 @@ export const layer = Layer.effect(
       yield* refreshOneUsage(instance);
     });
 
+    // fork: account pools, see FORK.md.
     const getPublishedProviders = Effect.all([Ref.get(providersRef), providerPools]).pipe(
       Effect.map(([providers, providerPools]) => withProviderPools({ providers, providerPools })),
     );
@@ -1631,9 +1634,9 @@ export const layer = Layer.effect(
 
     return {
       getProviders: Ref.get(providersRef),
-      getPublishedProviders,
-      streamPublishedChanges,
-      markLimited,
+      getPublishedProviders, // fork: see FORK.md.
+      streamPublishedChanges, // fork: see FORK.md.
+      markLimited, // fork: see FORK.md.
       refresh: (provider?: ProviderDriverKind) =>
         refresh(provider).pipe(Effect.catchCause(recoverRefreshFailure)),
       refreshInstance: (instanceId: ProviderInstanceId) =>

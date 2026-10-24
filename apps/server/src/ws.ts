@@ -1988,7 +1988,7 @@ export const layerWsRpc = (
             keybindingsConfig: options.omitKeybindings
               ? Effect.succeed({ keybindings: [], issues: [] })
               : keybindings.loadConfigState,
-            currentProviders: providerRegistry.getPublishedProviders,
+            currentProviders: providerRegistry.getPublishedProviders, // fork: pools, see FORK.md.
             currentSettings: serverSettings.getSettings,
             environment: serverEnvironment.getDescriptor,
             auth: serverAuth.getDescriptor(),
@@ -2802,12 +2802,12 @@ export const layerWsRpc = (
             if (input.omitProviders === true && (instanceId === undefined || cwd === undefined)) {
               return { providers: [] };
             }
-            const publishedProviders = yield* providerRegistry.getPublishedProviders;
-            if (input.workspaceSnapshotsOnDemand !== true) return { providers: publishedProviders };
+            providers = yield* providerRegistry.getPublishedProviders; // fork: pools, see FORK.md.
+            if (input.workspaceSnapshotsOnDemand !== true) return { providers };
             const commandProviders =
               input.usageLimitsCommand === true
-                ? withUsageLimitsCommands(publishedProviders, yield* usageLimitSources.current)
-                : publishedProviders;
+                ? withUsageLimitsCommands(providers, yield* usageLimitSources.current)
+                : providers;
             if (instanceId === undefined || cwd === undefined) {
               return { providers: withoutWorkspaceSnapshots(commandProviders) };
             }
@@ -3839,7 +3839,7 @@ export const layerWsRpc = (
                 })),
               );
               const providerStatuses = Stream.zipLatestWith(
-                providerRegistry.streamPublishedChanges,
+                providerRegistry.streamPublishedChanges, // fork: seeded with the current list, see FORK.md.
                 usageLimitSources.streamChanges.pipe(
                   Stream.changesWith(
                     usageLimitsCommand ? sameUsageLimitCommandCoverage : () => true,

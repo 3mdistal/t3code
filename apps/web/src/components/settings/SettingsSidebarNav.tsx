@@ -19,7 +19,7 @@ import {
   GitBranchIcon,
   GlobeIcon,
   InfoIcon,
-  LayersIcon,
+  LayersIcon, // fork: see FORK.md.
   MessageSquareTextIcon,
   MessagesSquareIcon,
   PanelsTopLeftIcon,
@@ -55,7 +55,7 @@ import {
 import { scrollToSettingsTarget } from "./settingsLayout";
 import { useSettingsSectionPrefetch } from "./useSettingsSectionPrefetch";
 import {
-  hasProviderPoolsEnvironment,
+  hasProviderPoolsEnvironment, // fork: see FORK.md.
   searchSettings,
   revealSettingsSearchTarget,
   settingsNavGroups,
@@ -71,7 +71,7 @@ import {
 } from "./useAvailableSettingsSearchItems";
 import { handleSettingsSectionKeyDown } from "./settingsSectionNavigation";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
-import { useEnvironments } from "~/state/environments";
+import { useEnvironments } from "~/state/environments"; // fork: see FORK.md.
 
 const SnapShotIcon = createLucideIcon("snap-shot", [
   [
@@ -109,7 +109,7 @@ const SETTINGS_SECTION_ICONS: Readonly<
   "/settings/keybindings": KeyboardIcon,
   "/settings/snap-shot": SnapShotIcon,
   "/settings/providers": BotIcon,
-  "/settings/account-pools": LayersIcon,
+  "/settings/account-pools": LayersIcon, // fork: see FORK.md.
   "/settings/tools": PlugIcon,
   "/settings/threads": MessagesSquareIcon,
   "/settings/browser": GlobeIcon,
@@ -149,8 +149,8 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
   const preloadSection = useSettingsSectionPrefetch();
   const currentHash = useLocation({ select: (location) => location.hash });
   const activePath = SETTINGS_DETAIL_PAGE_PARENTS[pathname] ?? pathname;
-  const { environments } = useEnvironments();
-  const providerPoolsAvailable = hasProviderPoolsEnvironment(environments);
+  const { environments } = useEnvironments(); // fork: see FORK.md.
+  const providerPoolsAvailable = hasProviderPoolsEnvironment(environments); // fork: see FORK.md.
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   // Below md the nav is an icon rail; searching expands it over the page.

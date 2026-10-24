@@ -120,7 +120,7 @@ describe("searchSettings", () => {
       canManageLocalBackend: false,
       isWslSettingsRowVisible: false,
       hasThreadAutoSettlement: false,
-      hasProviderPools: false,
+      hasProviderPools: false, // fork: see FORK.md.
     });
 
     const gatedIds = new Set<string>([

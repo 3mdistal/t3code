@@ -1073,9 +1073,9 @@ it.effect.each([
         }),
         Layer.mock(ProviderRegistry.ProviderRegistry)({
           getProviders: Effect.succeed([]),
-          getPublishedProviders: Effect.succeed([]),
+          getPublishedProviders: Effect.succeed([]), // fork: see FORK.md.
           streamChanges: Stream.never,
-          streamPublishedChanges: Stream.never,
+          streamPublishedChanges: Stream.never, // fork: see FORK.md.
         }),
         Layer.mock(UsageLimitSources.UsageLimitSources)({ streamChanges: Stream.make([]) }),
         Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({
@@ -1473,8 +1473,14 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
       }),
       Layer.mock(ProviderRegistry.ProviderRegistry)({
         getProviders: Effect.sync(() => registryProviders),
+        getPublishedProviders: Effect.sync(() => registryProviders), // fork: see FORK.md.
         streamChanges: Stream.fromQueue(providerChanges).pipe(
           Stream.tap(() => Queue.offer(pulled, undefined)),
+        ),
+        // fork: the published stream starts with the current list, see FORK.md.
+        streamPublishedChanges: Stream.concat(
+          Stream.fromEffect(Effect.sync(() => registryProviders)),
+          Stream.fromQueue(providerChanges).pipe(Stream.tap(() => Queue.offer(pulled, undefined))),
         ),
         refresh: () => Effect.sync(() => registryProviders),
         refreshWorkspaceSnapshot: () => Effect.sync(() => registryProviders),
