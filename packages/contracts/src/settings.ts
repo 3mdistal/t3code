@@ -62,6 +62,11 @@ import {
   ProviderInstanceId,
   ProviderDriverKind,
 } from "./providerInstance.ts";
+import {
+  ProviderPoolSettings,
+  ProviderPoolSettingsPatch,
+  providerPoolDriver,
+} from "./providerPool.ts";
 import { PullRequestMergeMethod } from "./pullRequest.ts";
 import {
   CloudSpeechModelId,
@@ -1725,6 +1730,7 @@ export const ServerSettings = Schema.Struct({
   providerInstances: Schema.Record(ProviderInstanceId, ProviderInstanceConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
+  providerPools: ProviderPoolSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   observability: ObservabilitySettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   sourceControlHosts: Schema.Record(Schema.String, SourceControlHostSettings).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
@@ -2057,7 +2063,31 @@ export const resolveProviderInstanceEnabled = (
   return instance.enabled ?? configEnabled ?? defaultEnabledForDriver(instance.driver);
 };
 
+/**
+ * A pool id is enabled when any of its configured members is, so a pooled
+ * selection is never rejected while one account can still take the turn.
+ */
 export const resolveProjectProviderInstanceEnabled = (
+  settings: Pick<
+    ServerSettings,
+    "providerInstances" | "projectSettingsOverrides" | "providerPools"
+  >,
+  projectId: ProjectId | null,
+  instanceId: ProviderInstanceId,
+): boolean => {
+  const poolDriver = providerPoolDriver(instanceId);
+  if (poolDriver === null) {
+    return resolveConcreteInstanceEnabled(settings, projectId, instanceId);
+  }
+  const pool = settings.providerPools[poolDriver];
+  return (
+    pool?.memberInstanceIds.some((memberId) =>
+      resolveConcreteInstanceEnabled(settings, projectId, memberId),
+    ) ?? false
+  );
+};
+
+const resolveConcreteInstanceEnabled = (
   settings: Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides">,
   projectId: ProjectId | null,
   instanceId: ProviderInstanceId,
@@ -2137,7 +2167,7 @@ export const textGeneratorForSelection = (
 export const resolveTextGenerationSelectionEnabled = (
   settings: Pick<
     ServerSettings,
-    "providerInstances" | "projectSettingsOverrides" | "textGenerators"
+    "providerInstances" | "projectSettingsOverrides" | "textGenerators" | "providerPools" // fork: see FORK.md.
   >,
   projectId: ProjectId | null,
   instanceId: ProviderInstanceId,
@@ -2198,6 +2228,7 @@ export const ServerSettingsOperation = Schema.Literals([
   "normalize",
   "check-exists",
   "create-provider-instance",
+  "validate-provider-pool",
   "read-file",
   "read-provider-history",
   "read-project-settings",
@@ -2467,6 +2498,8 @@ export const ServerSettingsPatch = Schema.Struct({
   secretProviders: Schema.optionalKey(
     Schema.Record(SecretProviderId, Schema.NullOr(SecretProviderConfigWrite)),
   ),
+  // Per-entry for the same reason as `usageLimitSources`.
+  providerPools: Schema.optionalKey(ProviderPoolSettingsPatch),
 
   usageHistoryRetentionDays: Schema.optionalKey(UsageHistoryRetentionDays),
 
@@ -2532,7 +2565,8 @@ export function requiredScopesForServerSettingsPatch(
       key === "secretProviders" ||
       key === "autoUpdateProviders" ||
       // A server is a command T3 runs for every agent, like a provider binary.
-      key === "mcpServers"
+      key === "mcpServers" ||
+      key === "providerPools"
     ) {
       changesProviders = true;
     } else {

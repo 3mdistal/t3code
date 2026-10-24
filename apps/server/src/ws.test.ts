@@ -405,6 +405,29 @@ const overrideService = <Id, S extends object>(
     Effect.map(tag, (base) => tag.of({ ...base, ...overrides })),
   );
 
+// fork: ws.ts reads pooled providers through getPublishedProviders and streamPublishedChanges in place of
+// getProviders and streamChanges. With no pools they publish the registry's own list, seeded as upstream's ws.ts
+// seeds its stream. See FORK.md.
+const withPublishedProviders = <
+  Mock extends {
+    readonly getProviders: Effect.Effect<ReadonlyArray<ServerProvider>>;
+    readonly streamChanges?: Stream.Stream<ReadonlyArray<ServerProvider>>;
+  },
+>(
+  mock: Mock,
+) => ({
+  ...mock,
+  getPublishedProviders: mock.getProviders,
+  ...(mock.streamChanges === undefined
+    ? {}
+    : {
+        streamPublishedChanges: Stream.concat(
+          Stream.fromEffect(mock.getProviders),
+          mock.streamChanges,
+        ),
+      }),
+});
+
 const provideServiceOverride =
   <Id, S extends object>(tag: Context.Service<Id, S>, overrides: Partial<S>) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -2283,14 +2306,18 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
       });
     const configRpcServices = Layer.mergeAll(
       layerServerConfigRpcServices("config-test"),
-      overrideService(ProviderRegistry.ProviderRegistry, {
-        getProviders: Effect.sync(() => registryProviders),
-        streamChanges: Stream.fromQueue(providerChanges).pipe(
-          Stream.tap(() => Queue.offer(pulled, undefined)),
-        ),
-        refresh: () => Effect.sync(() => registryProviders),
-        refreshWorkspaceSnapshot: () => Effect.sync(() => registryProviders),
-      }),
+      // fork: see FORK.md.
+      overrideService(
+        ProviderRegistry.ProviderRegistry,
+        withPublishedProviders({
+          getProviders: Effect.sync(() => registryProviders),
+          streamChanges: Stream.fromQueue(providerChanges).pipe(
+            Stream.tap(() => Queue.offer(pulled, undefined)),
+          ),
+          refresh: () => Effect.sync(() => registryProviders),
+          refreshWorkspaceSnapshot: () => Effect.sync(() => registryProviders),
+        }),
+      ),
       overrideService(ProjectService.ProjectService, {
         workspaceScanDirectory: (cwd) => Effect.succeed(cwd),
       }),
@@ -2696,12 +2723,16 @@ it.effect(
       const responses = yield* Queue.unbounded<ServerConfigStreamEvent>();
       const configRpcServices = Layer.mergeAll(
         layerServerConfigRpcServices("check-stamp-delta-test"),
-        overrideService(ProviderRegistry.ProviderRegistry, {
-          getProviders: Effect.succeed([initialProvider]),
-          streamChanges: Stream.fromQueue(providerChanges).pipe(
-            Stream.tap(() => Queue.offer(providerPulled, undefined)),
-          ),
-        }),
+        // fork: see FORK.md.
+        overrideService(
+          ProviderRegistry.ProviderRegistry,
+          withPublishedProviders({
+            getProviders: Effect.succeed([initialProvider]),
+            streamChanges: Stream.fromQueue(providerChanges).pipe(
+              Stream.tap(() => Queue.offer(providerPulled, undefined)),
+            ),
+          }),
+        ),
         overrideService(ProviderInstanceRegistry.ProviderInstanceRegistry, {
           listInstances: Effect.succeed([
             makeTestProviderInstance({
@@ -4269,19 +4300,23 @@ it.effect(
       const scopes = [AuthOrchestrationReadScope, AuthSettingsWriteScope];
       const services = Layer.mergeAll(
         layerServerConfigRpcServices("compact-config-test"),
-        overrideService(ProviderRegistry.ProviderRegistry, {
-          getProviders: Effect.sync(() => currentProviders),
-          streamChanges: Stream.unwrap(
-            PubSub.subscribe(providerChanges).pipe(
-              Effect.tap(() => Queue.offer(providerSubscribed, undefined)),
-              Effect.map((subscription) =>
-                Stream.fromSubscription(subscription).pipe(
-                  Stream.tap(() => Queue.offer(providerPulled, undefined)),
+        // fork: see FORK.md.
+        overrideService(
+          ProviderRegistry.ProviderRegistry,
+          withPublishedProviders({
+            getProviders: Effect.sync(() => currentProviders),
+            streamChanges: Stream.unwrap(
+              PubSub.subscribe(providerChanges).pipe(
+                Effect.tap(() => Queue.offer(providerSubscribed, undefined)),
+                Effect.map((subscription) =>
+                  Stream.fromSubscription(subscription).pipe(
+                    Stream.tap(() => Queue.offer(providerPulled, undefined)),
+                  ),
                 ),
               ),
             ),
-          ),
-        }),
+          }),
+        ),
       );
       const server = yield* RpcServer.makeNoSerialization(compactConfigRpcs, {
         ...WS_RPC_SERVER_OPTIONS,
@@ -4591,10 +4626,14 @@ it.effect(
       const scopes = [AuthOrchestrationReadScope, AuthSettingsWriteScope];
       const services = Layer.mergeAll(
         layerServerConfigRpcServices("digest-mismatch-test"),
-        overrideService(ProviderRegistry.ProviderRegistry, {
-          getProviders: Effect.succeed(providers),
-          streamChanges: Stream.never,
-        }),
+        // fork: see FORK.md.
+        overrideService(
+          ProviderRegistry.ProviderRegistry,
+          withPublishedProviders({
+            getProviders: Effect.succeed(providers),
+            streamChanges: Stream.never,
+          }),
+        ),
       );
       const server = yield* RpcServer.makeNoSerialization(compactConfigRpcs, {
         ...WS_RPC_SERVER_OPTIONS,

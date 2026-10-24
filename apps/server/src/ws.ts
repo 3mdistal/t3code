@@ -2309,11 +2309,11 @@ export const layerServerConfigWsRpc = (options: {
               : keybindings.loadConfigState,
             currentProviders: canManageProviders
               ? Effect.zipWith(
-                  providerRegistry.getProviders,
+                  providerRegistry.getPublishedProviders,
                   mcpSessions.startupFailures,
                   withMcpFailures,
                 )
-              : providerRegistry.getProviders,
+              : providerRegistry.getPublishedProviders,
             currentSettings: serverSettings.getSettings,
             environment: serverEnvironment.getDescriptor,
             auth: serverAuth.getDescriptor(),
@@ -2572,11 +2572,12 @@ export const layerServerConfigWsRpc = (options: {
             if (input.omitProviders === true && (instanceId === undefined || cwd === undefined)) {
               return { providers: [] };
             }
-            if (input.workspaceSnapshotsOnDemand !== true) return { providers };
+            const publishedProviders = yield* providerRegistry.getPublishedProviders;
+            if (input.workspaceSnapshotsOnDemand !== true) return { providers: publishedProviders };
             const commandProviders =
               input.usageLimitsCommand === true
-                ? withUsageLimitsCommands(providers, yield* usageLimitSources.current)
-                : providers;
+                ? withUsageLimitsCommands(publishedProviders, yield* usageLimitSources.current)
+                : publishedProviders;
             if (instanceId === undefined || cwd === undefined) {
               return { providers: withoutWorkspaceSnapshots(commandProviders) };
             }
@@ -2670,11 +2671,7 @@ export const layerServerConfigWsRpc = (options: {
                 })),
               );
               const providerStatuses = Stream.zipLatestWith(
-                // Seed the changes-only stream so early source refreshes pair with current providers.
-                Stream.concat(
-                  Stream.fromEffect(providerRegistry.getProviders),
-                  providerRegistry.streamChanges,
-                ),
+                providerRegistry.streamPublishedChanges,
                 usageLimitSources.streamChanges.pipe(
                   Stream.changesWith(
                     usageLimitsCommand ? sameUsageLimitCommandCoverage : () => true,

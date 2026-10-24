@@ -2256,6 +2256,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                 ProviderRegistry.ProviderRegistry.of({
                   ...real,
                   getProviders: Effect.sync(() => providers),
+                  getPublishedProviders: Effect.sync(() => providers), // fork: see FORK.md.
                 }),
               adapterInstanceIds: [
                 codexInstanceId,
@@ -2623,6 +2624,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
               ProviderRegistry.ProviderRegistry.of({
                 ...real,
                 getProviders: Effect.sync(() => providers),
+                getPublishedProviders: Effect.sync(() => providers), // fork: see FORK.md.
                 refreshInstance: (instanceId) =>
                   Effect.sync(() => {
                     refreshedInstances.push(instanceId);

@@ -3,6 +3,8 @@ import {
   isProviderWorkspaceSnapshotCurrent,
   isProviderWorkspaceSnapshotPending,
   ProviderDriverKind,
+  providerPoolDriver,
+  type IsoDateTime,
   type ProviderInstanceId,
   type ProviderRuntimeModeLimit,
   type SecretReference,
@@ -42,6 +44,7 @@ import { refreshPathFromLoginShell, refreshWindowsPath } from "../os-jank.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
+import { withProviderPools } from "./providerPoolSnapshot.ts";
 import {
   hydrateCachedProvider,
   isCachedProviderCorrelated,
@@ -66,8 +69,23 @@ export type ProviderMaintenanceActionKind = "update";
 export class ProviderRegistry extends Context.Service<
   ProviderRegistry,
   {
+    /** Real instances only. Refresh, maintenance, and usage reports never meet a pool. */
     readonly getProviders: Effect.Effect<ReadonlyArray<ServerProvider>>;
     readonly preloadAdapter: (instanceId: ProviderInstanceId) => Effect.Effect<void>;
+
+    /**
+     * `getProviders` plus one virtual entry per active account pool, with the
+     * members stamped. The only list transports and MCP may read.
+     */
+    readonly getPublishedProviders: Effect.Effect<ReadonlyArray<ServerProvider>>;
+
+    /** Starts with the current published list, then every provider or pool change. */
+    readonly streamPublishedChanges: Stream.Stream<ReadonlyArray<ServerProvider>>;
+
+    readonly markLimited: (input: {
+      readonly instanceId: ProviderInstanceId;
+      readonly until: IsoDateTime;
+    }) => Effect.Effect<void>;
 
     readonly refresh: (
       provider?: ProviderDriverKind,
@@ -561,6 +579,7 @@ export const layer = Layer.effect(
     const instanceRegistryMutator =
       yield* ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator;
     const manifestService = yield* ModelManifest.ModelManifest;
+    const serverSettings = yield* ServerSettings.ServerSettingsService;
     const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
     const updateChecksEnabled = (yield* ServerSettings.ServerSettingsService).getSettings.pipe(
       Effect.map((settings) => settings.enableProviderUpdateChecks),
@@ -596,6 +615,7 @@ export const layer = Layer.effect(
       }
     }
 
+    const bootNowMs = DateTime.toEpochMillis(yield* DateTime.now);
     const bootProviders = yield* Effect.forEach(
       bootSources,
       (source, index) =>
@@ -631,7 +651,7 @@ export const layer = Layer.effect(
                   cachedDriver: cachedProvider.driver ?? null,
                 }).pipe(Effect.as(placeholder));
               }
-              return Effect.succeed(hydrateCachedProvider(correlation));
+              return Effect.succeed(hydrateCachedProvider({ ...correlation, nowMs: bootNowMs }));
             }),
           );
         }),
@@ -643,6 +663,16 @@ export const layer = Layer.effect(
         ),
       ),
     );
+    // The instance owns its cooldown; the next probe would otherwise publish
+    // without the one the cache carried across the restart.
+    for (const cached of bootProviders) {
+      const instance = bootInstances.find(
+        (candidate) => candidate.instanceId === cached.instanceId,
+      );
+      if (cached.limitedUntil !== undefined && instance?.snapshot.markLimited !== undefined) {
+        yield* instance.snapshot.markLimited({ until: cached.limitedUntil });
+      }
+    }
     const initialManifest = yield* manifestService.current;
     const classifyCompatibility = (
       provider: ServerProvider,
@@ -993,9 +1023,25 @@ export const layer = Layer.effect(
       return yield* refreshInstance(defaultInstanceIdForDriver(provider));
     });
 
-    const refreshInstance = Effect.fn("refreshInstance")(function* (
+    const providerPools = serverSettings.getSettings.pipe(
+      Effect.map((settings) => settings.providerPools),
+      Effect.orDie,
+    );
+
+    const refreshInstance: (
+      instanceId: ProviderInstanceId,
+    ) => Effect.Effect<ReadonlyArray<ServerProvider>> = Effect.fn("refreshInstance")(function* (
       instanceId: ProviderInstanceId,
     ) {
+      const poolDriver = providerPoolDriver(instanceId);
+      if (poolDriver !== null) {
+        const members = (yield* providerPools)[poolDriver]?.memberInstanceIds ?? [];
+        yield* Effect.forEach(members, refreshInstance, {
+          concurrency: "unbounded",
+          discard: true,
+        });
+        return yield* Ref.get(providersRef);
+      }
       yield* refreshHostPath;
       yield* syncLiveSourcesAndContinue;
       const instance = (yield* Ref.get(liveSubsRef)).get(instanceId);
@@ -1737,8 +1783,33 @@ export const layer = Layer.effect(
       if (instance) yield* refreshOneUsage(instance, fresh);
     });
 
+    const getPublishedProviders = Effect.all([Ref.get(providersRef), providerPools]).pipe(
+      Effect.map(([providers, providerPools]) => withProviderPools({ providers, providerPools })),
+    );
+    const streamPublishedChanges = Stream.zipLatestWith(
+      Stream.concat(Stream.fromEffect(Ref.get(providersRef)), Stream.fromPubSub(changesPubSub)),
+      Stream.concat(
+        Stream.fromEffect(providerPools),
+        serverSettings.streamChanges.pipe(Stream.map((settings) => settings.providerPools)),
+      ),
+      (providers, providerPools) => withProviderPools({ providers, providerPools }),
+    ).pipe(Stream.changesWith((previous, next) => Equal.equals(previous, next)));
+
+    const markLimited = Effect.fn("markLimited")(function* (input: {
+      readonly instanceId: ProviderInstanceId;
+      readonly until: IsoDateTime;
+    }) {
+      const instance = yield* instanceRegistry.getInstance(input.instanceId);
+      if (instance?.snapshot.markLimited !== undefined) {
+        yield* instance.snapshot.markLimited({ until: input.until });
+      }
+    });
+
     return {
       getProviders: Ref.get(providersRef),
+      getPublishedProviders,
+      streamPublishedChanges,
+      markLimited,
       refresh: (provider?: ProviderDriverKind) =>
         refresh(provider).pipe(Effect.catchCause(recoverRefreshFailure)),
       refreshInstance: (instanceId: ProviderInstanceId) =>
@@ -1781,6 +1852,10 @@ export const layerEmpty: Layer.Layer<ProviderRegistry> = Layer.succeed(
   ProviderRegistry.of({
     getProviders: Effect.succeed([]),
     preloadAdapter: Effect.fn("ProviderRegistry.preloadAdapter")(() => Effect.void),
+    // fork: see FORK.md.
+    getPublishedProviders: Effect.succeed([]),
+    streamPublishedChanges: Stream.empty,
+    markLimited: Effect.fn("ProviderRegistry.markLimited")(() => Effect.void),
     refresh: Effect.fn("ProviderRegistry.refresh")(() => Effect.succeed([])),
     refreshInstance: Effect.fn("ProviderRegistry.refreshInstance")(() => Effect.succeed([])),
     reloadSecretsAndRefresh: Effect.fn("ProviderRegistry.reloadSecretsAndRefresh")(() =>
