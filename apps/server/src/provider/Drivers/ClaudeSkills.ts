@@ -25,7 +25,8 @@ type ClaudeSkillRoot = {
   readonly synced?: boolean;
 };
 
-const FRONTMATTER_PATTERN = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
+// fork: exported for Codex's skill menu, see FORK.md.
+export const FRONTMATTER_PATTERN = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
 
 type SkillFrontmatter =
   | { readonly kind: "missing" }
@@ -63,7 +64,8 @@ function parseFrontmatterBoolean(value: unknown): boolean | undefined {
 
 type ParseYamlDocument = typeof import("yaml").parse;
 
-function parseSkillFrontmatter(
+// fork: exported for Codex's skill menu (codexSkillInvocability.ts). See FORK.md.
+export function parseSkillFrontmatter(
   frontmatter: string,
   parseYamlDocument: ParseYamlDocument,
 ): SkillFrontmatter {
