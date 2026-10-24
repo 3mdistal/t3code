@@ -13,9 +13,30 @@ CLAUDE_CONFIG_DIR=~/.claude_personal claude auth login
 
 Add a second Claude instance in **Settings → Providers** (or **Add Claude account** on mobile) pointing **CLAUDE_CONFIG_DIR path** to `~/.claude_personal` (leave empty for the default directory). Always use `CLAUDE_CONFIG_DIR` rather than `HOME` so system keychain paths stay intact.
 
-- Existing threads can only switch between Claude instances sharing the same config directory.
+- Moving a thread to another account continues from a summary of the conversation.
 - Put API keys and endpoint overrides in **Environment variables** (not **Launch arguments**).
 - Paths in `--settings` and `--append-system-prompt-file` expand `~` to the server's home directory; other relative paths resolve from the thread's workspace.
+
+## Account pools
+
+With two or more Claude accounts, you can offer them as one. In **Settings >
+Account pools**, tick the Claude accounts to share and turn on **Pool these
+accounts**. The model picker then shows a single Claude entry in place of the
+ticked accounts. A new thread starts on the account with the most usage left, and
+stays on it until that account reaches a usage limit. The turn then continues on
+the account with the most usage left, and the thread's model picker shows the
+account that ran it. When every account is limited, the thread stops with the
+earliest reset time, so **Resume at reset** continues it on the first account
+to reset.
+
+Moving a thread to another Claude account continues from a summary of the
+conversation, because each account keeps its own history. The summary tells the
+new account how to read the earlier turns with `t3_thread_read`.
+
+Pooled accounts stay in **Settings**, where you can still select them and where
+**Settings > Providers** shows which pool each belongs to and when a limited account
+is available again. To bring an account back into the model picker, untick it or
+turn the pool off. Threads stay on the account that last ran them.
 
 ## Compact long conversations
 
