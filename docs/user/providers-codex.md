@@ -35,6 +35,8 @@ CODEX_HOME=~/.codex_personal codex login
 
 To switch accounts mid-thread, pick another compatible Codex instance sharing the same **CODEX_HOME path** from the model picker.
 
+To show your accounts as one entry in the model picker, pool them in **Settings → Account pools**. Pooled ChatGPT accounts that share a Codex home resume the same thread natively when a turn moves between them. An account with its own Codex home, such as Traex, continues from a summary of the conversation instead.
+
 ## Connect a ChatGPT account
 
 T3 Code can also run its own Codex runtime on a ChatGPT account connection. Open **Settings → Providers → Add provider → Codex** and choose **Connect a ChatGPT account instead**. Connections you made earlier keep working as before.
