@@ -146,7 +146,7 @@ function SettingsContentLayout() {
     pathname === "/settings/diagnostics" ||
     pathname === "/settings/providers" ||
     pathname === "/settings/tools" ||
-    pathname === "/settings/account-pools"
+    pathname === "/settings/account-pools" // fork: see FORK.md.
       ? environment?.environmentId
       : JSON.stringify(search);
   const [restoreSignal, setRestoreSignal] = useState(0);
@@ -190,7 +190,7 @@ function SettingsRouteLayout() {
         pathname === "/settings/providers" ||
         pathname === "/settings/secrets" ||
         pathname === "/settings/tools" ||
-        pathname === "/settings/account-pools"
+        pathname === "/settings/account-pools" // fork: see FORK.md.
       }
       deviceOnly={SETTINGS_DEVICE_ONLY_PATHS.has(pathname)}
       onChange={(next) => {

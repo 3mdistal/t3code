@@ -323,6 +323,29 @@ it("sameProvidersIgnoringCheckedAt ignores volatile check stamps but catches rea
     ),
   );
 });
+// fork: ws.ts reads pooled providers through getPublishedProviders and streamPublishedChanges in place of
+// getProviders and streamChanges. With no pools they publish the registry's own list, seeded as upstream's ws.ts
+// seeds its stream. See FORK.md.
+const withPublishedProviders = <
+  Mock extends {
+    readonly getProviders: Effect.Effect<ReadonlyArray<ServerProvider>>;
+    readonly streamChanges?: Stream.Stream<ReadonlyArray<ServerProvider>>;
+  },
+>(
+  mock: Mock,
+) => ({
+  ...mock,
+  getPublishedProviders: mock.getProviders,
+  ...(mock.streamChanges === undefined
+    ? {}
+    : {
+        streamPublishedChanges: Stream.concat(
+          Stream.fromEffect(mock.getProviders),
+          mock.streamChanges,
+        ),
+      }),
+});
+
 const ReplayTestLayer = OrchestrationEventStore.layer.pipe(
   Layer.provideMerge(SqlitePersistence.layerMemory),
 );
@@ -1880,9 +1903,9 @@ it.effect.each([
         }),
         Layer.mock(ProviderRegistry.ProviderRegistry)({
           getProviders: Effect.succeed([]),
-          getPublishedProviders: Effect.succeed([]),
+          getPublishedProviders: Effect.succeed([]), // fork: see FORK.md.
           streamChanges: Stream.never,
-          streamPublishedChanges: Stream.never,
+          streamPublishedChanges: Stream.never, // fork: see FORK.md.
         }),
         Layer.mock(UsageLimitSources.UsageLimitSources)({ streamChanges: Stream.make([]) }),
         Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({
@@ -2159,10 +2182,9 @@ it.effect(
           resolveFileManagerRevealKind: () => Effect.succeed("file-explorer"),
           resolveSettledFileManagerRevealKind: () => Effect.succeed("file-explorer"),
         }),
-        Layer.mock(ProviderRegistry.ProviderRegistry)({
-          getProviders: Effect.succeed([]),
-          streamChanges: Stream.never,
-        }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)(
+          withPublishedProviders({ getProviders: Effect.succeed([]), streamChanges: Stream.never }), // fork: see FORK.md.
+        ),
         Layer.mock(UsageLimitSources.UsageLimitSources)({ streamChanges: Stream.make([]) }),
         Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({
           resolveTargets: () => Deferred.await(finishRemote).pipe(Effect.as(targets)),
@@ -2456,8 +2478,14 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
       }),
       Layer.mock(ProviderRegistry.ProviderRegistry)({
         getProviders: Effect.sync(() => registryProviders),
+        getPublishedProviders: Effect.sync(() => registryProviders), // fork: see FORK.md.
         streamChanges: Stream.fromQueue(providerChanges).pipe(
           Stream.tap(() => Queue.offer(pulled, undefined)),
+        ),
+        // fork: the published stream starts with the current list, see FORK.md.
+        streamPublishedChanges: Stream.concat(
+          Stream.fromEffect(Effect.sync(() => registryProviders)),
+          Stream.fromQueue(providerChanges).pipe(Stream.tap(() => Queue.offer(pulled, undefined))),
         ),
         refresh: () => Effect.sync(() => registryProviders),
         refreshWorkspaceSnapshot: () => Effect.sync(() => registryProviders),
@@ -2926,12 +2954,15 @@ it.effect(
           resolveFileManagerRevealKind: () => Effect.undefined,
           resolveSettledFileManagerRevealKind: () => Effect.undefined,
         }),
-        Layer.mock(ProviderRegistry.ProviderRegistry)({
-          getProviders: Effect.succeed([initialProvider]),
-          streamChanges: Stream.fromQueue(providerChanges).pipe(
-            Stream.tap(() => Queue.offer(providerPulled, undefined)),
-          ),
-        }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)(
+          // fork: see FORK.md.
+          withPublishedProviders({
+            getProviders: Effect.succeed([initialProvider]),
+            streamChanges: Stream.fromQueue(providerChanges).pipe(
+              Stream.tap(() => Queue.offer(providerPulled, undefined)),
+            ),
+          }),
+        ),
         Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
           listInstances: Effect.succeed([
             {
@@ -5471,19 +5502,22 @@ it.effect(
           resolveFileManagerRevealKind: () => Effect.undefined,
           resolveSettledFileManagerRevealKind: () => Effect.undefined,
         }),
-        Layer.mock(ProviderRegistry.ProviderRegistry)({
-          getProviders: Effect.sync(() => currentProviders),
-          streamChanges: Stream.unwrap(
-            PubSub.subscribe(providerChanges).pipe(
-              Effect.tap(() => Queue.offer(providerSubscribed, undefined)),
-              Effect.map((subscription) =>
-                Stream.fromSubscription(subscription).pipe(
-                  Stream.tap(() => Queue.offer(providerPulled, undefined)),
+        Layer.mock(ProviderRegistry.ProviderRegistry)(
+          // fork: see FORK.md.
+          withPublishedProviders({
+            getProviders: Effect.sync(() => currentProviders),
+            streamChanges: Stream.unwrap(
+              PubSub.subscribe(providerChanges).pipe(
+                Effect.tap(() => Queue.offer(providerSubscribed, undefined)),
+                Effect.map((subscription) =>
+                  Stream.fromSubscription(subscription).pipe(
+                    Stream.tap(() => Queue.offer(providerPulled, undefined)),
+                  ),
                 ),
               ),
             ),
-          ),
-        }),
+          }),
+        ),
         Layer.mock(UsageLimitSources.UsageLimitSources)({ streamChanges: Stream.make([]) }),
         Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({
           resolveTargets: () => Effect.succeed([]),
@@ -5851,10 +5885,12 @@ it.effect(
           resolveFileManagerRevealKind: () => Effect.undefined,
           resolveSettledFileManagerRevealKind: () => Effect.undefined,
         }),
-        Layer.mock(ProviderRegistry.ProviderRegistry)({
-          getProviders: Effect.succeed(providers),
-          streamChanges: Stream.never,
-        }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)(
+          withPublishedProviders({
+            getProviders: Effect.succeed(providers),
+            streamChanges: Stream.never,
+          }), // fork: see FORK.md.
+        ),
         Layer.mock(UsageLimitSources.UsageLimitSources)({ streamChanges: Stream.make([]) }),
         Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({
           resolveTargets: () => Effect.succeed([]),
@@ -6636,9 +6672,9 @@ it.effect(
           resolveAvailableEditors: () => Effect.succeed([]),
           resolveFileManagerRevealKind: () => Effect.undefined,
         }),
-        Layer.mock(ProviderRegistry.ProviderRegistry)({
-          getProviders: Effect.succeed(providers),
-        }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)(
+          withPublishedProviders({ getProviders: Effect.succeed(providers) }), // fork: see FORK.md.
+        ),
         Layer.mock(UsageLimitSources.UsageLimitSources)({
           current: Effect.succeed([]),
         }),

@@ -1,6 +1,6 @@
-import type { ProviderDriverKind } from "@t3tools/contracts";
+import type { ProviderDriverKind } from "@t3tools/contracts"; // fork: see FORK.md.
 
-export { resolveProviderInstanceDisplayName } from "@t3tools/shared/providerInstanceDisplay";
+export { resolveProviderInstanceDisplayName } from "@t3tools/shared/providerInstanceDisplay"; // fork: moved to shared, see FORK.md.
 
 // A letter with the combining marks after it, which NFC cannot always fold into one character.
 const glyphs = (word: string) => word.match(/\P{M}\p{M}*/gu) ?? [];

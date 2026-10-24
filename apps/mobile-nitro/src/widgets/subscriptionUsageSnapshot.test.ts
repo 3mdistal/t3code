@@ -70,7 +70,8 @@ describe("subscriptionUsageSnapshot", () => {
     const claude = snapshot.providers[0]!;
     expect(claude.name).toBe("Claude");
     expect(claude.windows[0]?.remaining).toBe(70);
-    expect(claude.windows[0]?.accounts?.[0]?.name).toBe("AE");
+    // fork: an account without a display name is named by its instance, not its email, see FORK.md.
+    expect(claude.windows[0]?.accounts?.[0]?.name).toBe("Claude Agent 1");
     expect(JSON.stringify(snapshot)).not.toContain("alice@example.com");
   });
 

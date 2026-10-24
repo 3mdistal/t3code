@@ -1450,6 +1450,13 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
         Layer.mock(ProviderRegistry.ProviderRegistry)({
           getProviders: Effect.succeed(initialProviders),
           streamChanges: Stream.fromQueue(providerChanges),
+          // fork: ws.ts reads pooled providers through the published methods. With no pools they publish the
+          // registry's own list, seeded as upstream's ws.ts seeds its stream. See FORK.md.
+          getPublishedProviders: Effect.succeed(initialProviders),
+          streamPublishedChanges: Stream.concat(
+            Stream.make(initialProviders),
+            Stream.fromQueue(providerChanges),
+          ),
         }),
         Layer.mock(UsageLimitSources.UsageLimitSources)({
           current: Effect.succeed([]),
