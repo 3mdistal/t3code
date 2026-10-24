@@ -9,6 +9,8 @@ import {
 } from "./baseSchemas.ts";
 import { HostPowerSnapshot } from "./background.ts";
 import { DesktopUpdateChannelSchema, DesktopUpdateStateSchema } from "./ipc.ts";
+// fork: limits, see FORK.md.
+import { ResourceLimitsStatus } from "./resourceLimits.ts";
 
 export const RESOURCE_MONITOR_PROTOCOL_VERSION = 3 as const;
 
@@ -121,6 +123,8 @@ export const HostResourcesSnapshot = Schema.Struct({
   diskTotalBytes: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
   /** Mounted local storage volumes on the host; absent from older servers or when unreadable. */
   disks: Schema.optionalKey(Schema.Array(HostDiskSnapshot)),
+  // fork: limits, see FORK.md. Absent from stock servers and from machines without limits.
+  limits: Schema.optionalKey(ResourceLimitsStatus),
 });
 export type HostResourcesSnapshot = typeof HostResourcesSnapshot.Type;
 
