@@ -95,6 +95,7 @@ function unpackUsageLimitsProbe(result: UsageLimitsProbeResult) {
   return { usageLimits: result, auth: undefined };
 }
 
+// fork: account cooldowns for account pools, see FORK.md.
 function withLimitedUntil(
   snapshot: ServerProvider,
   limitedUntil: ServerProvider["limitedUntil"],
@@ -214,7 +215,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
               },
           state.snapshot.usageLimits,
         ),
-        state.snapshot.limitedUntil,
+        state.snapshot.limitedUntil, // fork: keeps a cooldown, see FORK.md.
       );
       if (state.published && Equal.equals(state.snapshot, merged)) {
         return [null, state] as const;
@@ -412,7 +413,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
                 : labeledProbe,
               usageLimits,
             ),
-            switchedAccount ? undefined : state.snapshot.limitedUntil,
+            switchedAccount ? undefined : state.snapshot.limitedUntil, // fork: see FORK.md.
           );
           const next = input.enrichSnapshot
             ? keepKnownLatestVersion(state.snapshot, usageSnapshot)
@@ -511,6 +512,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     }
   });
 
+  // fork: see FORK.md.
   const markLimited: ManagedServerProvider["markLimited"] = Effect.fn(
     "ManagedServerProvider.markLimited",
   )(function* (input) {
@@ -809,7 +811,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       .pipe(Effect.andThen(refreshSnapshot), Effect.tapError(Effect.logError), Effect.orDie),
     applyUsageLimits,
     refreshUsage: () => refreshUsage(),
-    markLimited,
+    markLimited, // fork: see FORK.md.
     get streamChanges() {
       return Stream.fromPubSub(changesPubSub);
     },

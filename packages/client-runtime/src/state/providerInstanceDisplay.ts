@@ -1,7 +1,7 @@
-import type { ProviderDriverKind } from "@t3tools/contracts";
+import type { ProviderDriverKind } from "@t3tools/contracts"; // fork: see FORK.md.
 import { graphemeCutIndex } from "@t3tools/shared/String";
 
-export { resolveProviderInstanceDisplayName } from "@t3tools/shared/providerInstanceDisplay";
+export { resolveProviderInstanceDisplayName } from "@t3tools/shared/providerInstanceDisplay"; // fork: moved to shared, see FORK.md.
 
 /** Whole user-perceived characters: a flag, a joined or skin-toned emoji, or a letter with its marks. */
 export function providerInstanceGlyphs(text: string): string[] {

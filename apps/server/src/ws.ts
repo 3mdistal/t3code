@@ -2307,6 +2307,7 @@ export const layerServerConfigWsRpc = (options: {
             keybindingsConfig: loadOptions.omitKeybindings
               ? Effect.succeed({ keybindings: [], issues: [] })
               : keybindings.loadConfigState,
+            // fork: pools, see FORK.md.
             currentProviders: canManageProviders
               ? Effect.zipWith(
                   providerRegistry.getPublishedProviders,
@@ -2572,12 +2573,12 @@ export const layerServerConfigWsRpc = (options: {
             if (input.omitProviders === true && (instanceId === undefined || cwd === undefined)) {
               return { providers: [] };
             }
-            const publishedProviders = yield* providerRegistry.getPublishedProviders;
-            if (input.workspaceSnapshotsOnDemand !== true) return { providers: publishedProviders };
+            providers = yield* providerRegistry.getPublishedProviders; // fork: pools, see FORK.md.
+            if (input.workspaceSnapshotsOnDemand !== true) return { providers };
             const commandProviders =
               input.usageLimitsCommand === true
-                ? withUsageLimitsCommands(publishedProviders, yield* usageLimitSources.current)
-                : publishedProviders;
+                ? withUsageLimitsCommands(providers, yield* usageLimitSources.current)
+                : providers;
             if (instanceId === undefined || cwd === undefined) {
               return { providers: withoutWorkspaceSnapshots(commandProviders) };
             }
@@ -2671,7 +2672,7 @@ export const layerServerConfigWsRpc = (options: {
                 })),
               );
               const providerStatuses = Stream.zipLatestWith(
-                providerRegistry.streamPublishedChanges,
+                providerRegistry.streamPublishedChanges, // fork: seeded with the current list, see FORK.md.
                 usageLimitSources.streamChanges.pipe(
                   Stream.changesWith(
                     usageLimitsCommand ? sameUsageLimitCommandCoverage : () => true,

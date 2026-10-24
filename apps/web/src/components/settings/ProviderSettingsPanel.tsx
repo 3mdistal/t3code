@@ -113,7 +113,7 @@ import { CodexSetupSection, CodexManagedRuntimeFields } from "./CodexSetupSectio
 import { readCodexSetupMode } from "./CodexSetupSection.logic";
 import { getProviderReinstallCommand } from "./providerStatus";
 import { providerClients } from "./providerDriverMeta";
-import { resolveProviderPoolName } from "./ProviderPoolsSettings.logic";
+import { resolveProviderPoolName } from "./ProviderPoolsSettings.logic"; // fork: see FORK.md.
 import { useSearchableSetting } from "./settingsSearch";
 import { CompactIdleThreadsRow } from "./SettingsPanels";
 import {
@@ -1003,7 +1003,7 @@ export function EnvironmentProviderSettings({
   const renderProviderInstance = (row: InstanceRow, mode: "list" | "editor") => {
     const liveProvider = serverProviders.find(
       (candidate) => candidate.instanceId === row.instanceId,
-    );
+    ); // fork: see FORK.md.
     const showProjectOverride =
       representativeProjectId !== undefined && supportsProjectProviderOverrides;
     return (
@@ -1020,7 +1020,7 @@ export function EnvironmentProviderSettings({
         selected={mode === "list" && selectedRow?.instanceId === row.instanceId}
         readOnly={readOnly}
         canWriteSettings={canWriteSettings}
-        liveProvider={liveProvider}
+        liveProvider={liveProvider} // fork: see FORK.md.
         poolName={resolveProviderPoolName(serverProviders, liveProvider)}
         isUpdateDispatching={updatingProviderInstanceIds.has(row.instanceId)}
         showProjectOverride={showProjectOverride}
@@ -1336,7 +1336,7 @@ function ProviderInstanceRow({
   readOnly,
   canWriteSettings,
   liveProvider,
-  poolName,
+  poolName, // fork: see FORK.md.
   isUpdateDispatching,
   showProjectOverride,
   projectOverrideValue,
@@ -1357,7 +1357,7 @@ function ProviderInstanceRow({
   readonly readOnly: boolean;
   readonly canWriteSettings: boolean;
   readonly liveProvider: ServerProvider | undefined;
-  readonly poolName: string | undefined;
+  readonly poolName: string | undefined; // fork: see FORK.md.
   readonly isUpdateDispatching: boolean;
   readonly showProjectOverride: boolean;
   readonly projectOverrideValue: boolean | undefined;
@@ -1421,7 +1421,7 @@ function ProviderInstanceRow({
       instance={instance}
       driverOption={driverOption}
       liveProvider={liveProvider}
-      poolName={poolName}
+      poolName={poolName} // fork: see FORK.md.
       mode={mode}
       selected={selected}
       onSelect={mode === "list" ? () => actions.selectInstance(instanceId) : undefined}

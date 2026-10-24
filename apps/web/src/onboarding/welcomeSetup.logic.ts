@@ -11,7 +11,10 @@ import {
 import { readCodexSetupMode } from "../components/settings/CodexSetupSection.logic";
 import { isBrokenVersion, turnedOnInstance, welcomeAgentState } from "./welcomePage.logic";
 
-type ComputerSettings = Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides">;
+type ComputerSettings = Pick<
+  ServerSettings,
+  "providerInstances" | "projectSettingsOverrides" | "providerPools" // fork: see FORK.md.
+>;
 
 const INSTALL_RUNNING = new Set<ProviderInstallState["phase"]>([
   "downloading",

@@ -6,7 +6,6 @@ import {
   EventId,
   MessageId,
   ProjectId,
-  ProviderDriverKind,
   ProviderInstanceId,
   RunId,
   ScheduledTaskError,

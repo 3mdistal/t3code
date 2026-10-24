@@ -289,6 +289,13 @@ export function makeWireBenchmarkServicesLayer(input: WireBenchmarkServicesInput
           ...base,
           getProviders: Effect.succeed(input.initialProviders),
           streamChanges: Stream.fromQueue(input.providerChanges),
+          // fork: ws.ts reads pooled providers through the published methods. With no pools they publish the
+          // registry's own list, seeded as upstream's ws.ts seeds its stream. See FORK.md.
+          getPublishedProviders: Effect.succeed(input.initialProviders),
+          streamPublishedChanges: Stream.concat(
+            Stream.make(input.initialProviders),
+            Stream.fromQueue(input.providerChanges),
+          ),
         }),
       ),
     ).pipe(Layer.provide(ProviderRegistry.layerEmpty)),

@@ -136,7 +136,7 @@ describe("searchSettings", () => {
       canManageLocalBackend: false,
       isWslSettingsRowVisible: false,
       hasThreadAutoSettlement: false,
-      hasProviderPools: false,
+      hasProviderPools: false, // fork: see FORK.md.
     });
 
     const gatedIds = new Set<string>([
@@ -188,6 +188,7 @@ describe("searchSettings", () => {
       hasTextGeneratorsEnvironment: true,
       hasSecretProvidersEnvironment: true,
       hasMcpGatewayEnvironment: true,
+      hasProviderPools: true, // fork: see FORK.md.
     }).filter((item) => item.to === "/settings/labs");
 
     const blockedInAllScope = labsItems

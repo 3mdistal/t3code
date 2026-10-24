@@ -1,7 +1,8 @@
-import { isReservedProviderInstanceId } from "@t3tools/contracts";
-import { msg } from "gt-react";
+import { isReservedProviderInstanceId } from "@t3tools/contracts"; // fork: see FORK.md.
+// fork: upstream's runtime m is gone; the fork's copy is English in every locale.
+import { msg, mSource as m } from "gt-react";
 
-import { m, type MessageResolver } from "../../i18n/messages"; // fork: see FORK.md.
+import type { MessageResolver } from "../../i18n/messages";
 
 export type WizardNavigation =
   | { readonly kind: "navigate"; readonly step: number }
