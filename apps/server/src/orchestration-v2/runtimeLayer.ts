@@ -40,6 +40,8 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderPoolCatalog from "./ProviderPoolCatalog.ts";
+import * as ProviderPoolFailover from "./ProviderPoolFailover.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderContinuationService from "./ProviderContinuationService.ts";
 import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationService.ts";
@@ -171,6 +173,11 @@ const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
       layerProviderEventIngestorProvided,
       TurnItemPositionStore.layer,
       ThreadCommandExecutor.layer,
+      // fork: the usage-limit hook dispatches into the orchestrator, which is defined below and
+      // no longer needs run execution. See FORK.md.
+      Layer.suspend(() =>
+        ProviderPoolFailover.layer.pipe(Layer.provide(layerOrchestratorProvided)),
+      ),
     ),
   ),
 );
@@ -239,7 +246,7 @@ const layerOrchestratorProvided = Orchestrator.layer.pipe(
       layerProviderEventIngestorProvided,
       layerProviderSessionManagerProvided,
       ProviderSwitchService.layer,
-      layerRunExecutionServiceProvided,
+      // fork: run execution is built over the orchestrator now, see FORK.md.
       ThreadForkService.layer,
     ),
   ),
@@ -447,5 +454,6 @@ export const layerProduction = Layer.mergeAll(
   Layer.provideMerge(layerLeaves),
   Layer.provideMerge(layerProjectService),
   Layer.provide(Scheduler.layer),
+  Layer.provide(ProviderPoolCatalog.layer),
   Layer.provideMerge(layerEventInfrastructure),
 );

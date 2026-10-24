@@ -94,6 +94,25 @@ function unpackUsageLimitsProbe(result: UsageLimitsProbeResult) {
   return { usageLimits: result, auth: undefined };
 }
 
+function withLimitedUntil(
+  snapshot: ServerProvider,
+  limitedUntil: ServerProvider["limitedUntil"],
+): ServerProvider {
+  if (snapshot.limitedUntil === limitedUntil) {
+    return snapshot;
+  }
+  const { limitedUntil: _previous, ...rest } = snapshot;
+  return limitedUntil === undefined ? rest : { ...rest, limitedUntil };
+}
+
+const laterLimitedUntil = (
+  current: ServerProvider["limitedUntil"],
+  until: ServerProvider["limitedUntil"],
+): ServerProvider["limitedUntil"] =>
+  current !== undefined && until !== undefined && Date.parse(current) >= Date.parse(until)
+    ? current
+    : until;
+
 export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(function* <
   Settings,
 >(input: {
@@ -181,15 +200,18 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       if (state.enrichmentGeneration !== generation) {
         return [null, state] as const;
       }
-      // Enrichment must not revert usage updates newer than its input snapshot.
-      const merged = withUsageLimits(
-        state.usageAuthLabel === undefined
-          ? nextSnapshot
-          : {
-              ...nextSnapshot,
-              auth: { ...nextSnapshot.auth, label: state.usageAuthLabel ?? undefined },
-            },
-        state.snapshot.usageLimits,
+      // Enrichment must not revert usage updates or cooldowns newer than its input snapshot.
+      const merged = withLimitedUntil(
+        withUsageLimits(
+          state.usageAuthLabel === undefined
+            ? nextSnapshot
+            : {
+                ...nextSnapshot,
+                auth: { ...nextSnapshot.auth, label: state.usageAuthLabel ?? undefined },
+              },
+          state.snapshot.usageLimits,
+        ),
+        state.snapshot.limitedUntil,
       );
       if (state.published && Equal.equals(state.snapshot, merged)) {
         return [null, state] as const;
@@ -377,11 +399,14 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
                   ...probedSnapshot,
                   auth: { ...probedSnapshot.auth, label: usageAuthLabel ?? undefined },
                 };
-          const usageSnapshot = withUsageLimits(
-            workspaceId && !probedSnapshot.auth.workspaceId
-              ? { ...labeledProbe, auth: { ...labeledProbe.auth, workspaceId } }
-              : labeledProbe,
-            usageLimits,
+          const usageSnapshot = withLimitedUntil(
+            withUsageLimits(
+              workspaceId && !probedSnapshot.auth.workspaceId
+                ? { ...labeledProbe, auth: { ...labeledProbe.auth, workspaceId } }
+                : labeledProbe,
+              usageLimits,
+            ),
+            switchedAccount ? undefined : state.snapshot.limitedUntil,
           );
           const next = input.enrichSnapshot
             ? keepKnownLatestVersion(state.snapshot, usageSnapshot)
@@ -477,6 +502,24 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
         return;
       }
       if (current === barrier) return;
+    }
+  });
+
+  const markLimited: ManagedServerProvider["markLimited"] = Effect.fn(
+    "ManagedServerProvider.markLimited",
+  )(function* (input) {
+    const snapshotToPublish = yield* Ref.modify(snapshotStateRef, (state) => {
+      const snapshot = withLimitedUntil(
+        state.snapshot,
+        laterLimitedUntil(state.snapshot.limitedUntil, input.until),
+      );
+      // A deferred probe publishes with its enrichment, cooldown included.
+      return snapshot === state.snapshot
+        ? ([null, state] as const)
+        : ([state.published ? snapshot : null, { ...state, snapshot }] as const);
+    });
+    if (snapshotToPublish !== null) {
+      yield* PubSub.publish(changesPubSub, snapshotToPublish);
     }
   });
 
@@ -753,6 +796,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       .pipe(Effect.andThen(refreshSnapshot), Effect.tapError(Effect.logError), Effect.orDie),
     applyUsageLimits,
     refreshUsage: () => refreshUsage(),
+    markLimited,
     get streamChanges() {
       return Stream.fromPubSub(changesPubSub);
     },

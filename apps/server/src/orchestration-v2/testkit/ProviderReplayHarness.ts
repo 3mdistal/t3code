@@ -42,6 +42,7 @@ import type * as EventSink from "../EventSink.ts";
 import * as Orchestrator from "../Orchestrator.ts";
 import * as ProjectionStore from "../ProjectionStore.ts";
 import type * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
+import { PoolFailoverDispatch, type WrapPoolFailoverDispatch } from "../ProviderPoolFailover.ts"; // fork: see FORK.md.
 import * as ProviderRuntimeRecoveryService from "../ProviderRuntimeRecoveryService.ts";
 import type * as ProviderSessionManager from "../ProviderSessionManager.ts";
 import * as ProviderTurnStartServiceTestkit from "../ProviderTurnStartService.testkit.ts";
@@ -218,6 +219,10 @@ export interface ProviderReplayLayerOptions {
    * orchestrator offers. It is a reference, so the layer's type cannot name it.
    */
   readonly continuationRequests?: Layer.Layer<never>;
+  // fork: pool fixtures, see FORK.md.
+  readonly poolCatalog?: Layer.Layer<never>;
+  /** Wraps the dispatch the usage-limit hook sends `run.pool-failover` through. */
+  readonly poolFailoverDispatch?: WrapPoolFailoverDispatch;
 }
 
 export function runOrchestratorV2ProviderReplayScenario<
@@ -382,6 +387,13 @@ export function layerWithRegistry<Error>(
     WorktreeSetupTracker.layer,
   ).pipe(
     Layer.provideMerge(layerLeaves),
+    // fork: pool fixtures, see FORK.md.
+    Layer.provide(options.poolCatalog ?? Layer.empty),
+    Layer.provide(
+      options.poolFailoverDispatch === undefined
+        ? Layer.empty
+        : Layer.succeed(PoolFailoverDispatch, options.poolFailoverDispatch),
+    ),
     Layer.provide(
       CheckpointStore.layer.pipe(
         Layer.provide(VcsDriverRegistry.layer),

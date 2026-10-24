@@ -1882,7 +1882,9 @@ it.effect.each([
         }),
         Layer.mock(ProviderRegistry.ProviderRegistry)({
           getProviders: Effect.succeed([]),
+          getPublishedProviders: Effect.succeed([]),
           streamChanges: Stream.never,
+          streamPublishedChanges: Stream.never,
         }),
         Layer.mock(UsageLimitSources.UsageLimitSources)({ streamChanges: Stream.make([]) }),
         Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({
@@ -2298,7 +2300,9 @@ it.effect("a scratch folder whose Git check recovers after the snapshot reaches 
       }),
       Layer.mock(ProviderRegistry.ProviderRegistry)({
         getProviders: Effect.succeed([]),
+        getPublishedProviders: Effect.succeed([]), // fork: see FORK.md.
         streamChanges: Stream.never,
+        streamPublishedChanges: Stream.never, // fork: see FORK.md.
       }),
       Layer.mock(UsageLimitSources.UsageLimitSources)({ streamChanges: Stream.make([]) }),
       Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({
