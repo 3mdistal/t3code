@@ -60,6 +60,12 @@ When memory is critically low, T3 also stops the newest running turn every 30 se
 until memory recovers. It skips turns waiting for your answer. A stopped thread
 continues later from where it was interrupted.
 
+**Settings → Environments → Load balancing** shows each machine's limits and readings,
+even with one machine. Choose **Edit limits** to change them on that machine, and leave
+a field empty to use its default. Windows pauses when commit headroom is under 25 GiB
+or available memory is under 8 GiB, resumes once they are over 35 GiB and 12 GiB, and
+is critically low under 10 GiB of headroom. macOS follows its own memory pressure.
+
 ### Tailscale HTTPS
 
 Join both devices to a tailnet with [MagicDNS and HTTPS certificates](https://tailscale.com/docs/how-to/set-up-https-certificates) enabled (on Linux, grant [operator permission](https://tailscale.com/docs/reference/troubleshooting/linux/linux-operator-permission)).
@@ -69,7 +75,7 @@ Join both devices to a tailnet with [MagicDNS and HTTPS certificates](https://ta
 
 ### Balance new threads across machines
 
-On web and desktop with 2+ connected machines, enable **Settings → Environments → Load balancing** (per client) to auto-select a host for new threads in shared projects. Set each machine to **Prefer**, **Normal**, **Less often**, or **Manual only**.
+On web and desktop with 2+ connected machines, enable **Settings → Environments → Load balancing** (per client) to auto-select a host for new threads in shared projects. Set each machine to **Prefer**, **Normal**, **Less often**, or **Manual only**. Auto balance skips a machine that is over its [memory and CPU limits](#memory-and-cpu-limits).
 
 ### Machines that are often offline
 
