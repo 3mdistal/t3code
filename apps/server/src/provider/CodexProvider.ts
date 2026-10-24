@@ -807,7 +807,21 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
   const deadlineMs = spawnedAtMs + input.probeTimeoutMs - CODEX_DISCOVERY_MARGIN_MS;
   const discovery = yield* Effect.all(
     [
-      withCodexDiscoveryDeadline(client.request("skills/list", { cwds: [input.cwd] }), deadlineMs),
+      withCodexDiscoveryDeadline(
+        client.request("skills/list", { cwds: [input.cwd] }),
+        deadlineMs,
+      ).pipe(
+        // fork: hide `user-invocable: false` skills from the `$` menu, reading their SKILL.md
+        // alongside model discovery and never past its deadline. See FORK.md.
+        Effect.flatMap((skillsResponse) =>
+          skillsResponse
+            ? markCodexSkillsUserInvocable(
+                parseCodexSkillsListResponse(skillsResponse, input.cwd),
+                { deadlineMs },
+              )
+            : Effect.undefined,
+        ),
+      ),
       accountResponse.account?.type === "chatgpt"
         ? requestCodexChatGptModels({
             client,
@@ -853,7 +867,8 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
     ],
     { concurrency: "unbounded" },
   );
-  const [skillsResponse, models, { config, nativeUsage, rateLimits }, requirements] = discovery;
+  // fork: `skills` replaces `skillsResponse`, marked within the deadline above. See FORK.md.
+  const [skills, models, { config, nativeUsage, rateLimits }, requirements] = discovery;
 
   const cyberAccess = Option.getOrUndefined(decodeCodexCyberAccessConfig(config));
   return {
@@ -869,10 +884,7 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
     cyberAccessProgramsUnavailable:
       accountResponse.account?.type === "apiKey" &&
       (config === undefined || cyberAccess?.features?.api_key_cyber_access_programs === false),
-    skills: skillsResponse
-      ? // fork: hide `user-invocable: false` skills from the `$` menu. See FORK.md.
-        yield* markCodexSkillsUserInvocable(parseCodexSkillsListResponse(skillsResponse, input.cwd))
-      : [],
+    skills: skills ?? [], // fork: see the skills/list request above and FORK.md.
     supportedRuntimeModes: codexSupportedRuntimeModes(requirements),
   } satisfies CodexAppServerProviderSnapshot;
 });
