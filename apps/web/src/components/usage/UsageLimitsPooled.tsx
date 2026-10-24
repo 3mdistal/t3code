@@ -13,6 +13,7 @@ import {
   usageLimitDisplayPercent,
   type ResetCreditChoice,
 } from "@t3tools/shared/usageLimits";
+import { defaultInstanceIdForDriver } from "@t3tools/contracts";
 import { T, Var, useGT, useMessages, plural, part } from "gt-react";
 import type { Popover as PopoverPrimitive } from "@base-ui/react/popover";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
@@ -94,7 +95,9 @@ function AccountAvatar({
           String(account.driver)
         }
         accentColor={account.accentColor}
-        showBadge={Boolean(account.displayName)}
+        showBadge={account.instances.some(
+          (instance) => instance.instanceId !== defaultInstanceIdForDriver(account.driver),
+        )}
         indicatorBackground="var(--popover)"
         className={cn("size-5", className)}
         iconClassName="size-4 text-foreground/80"
@@ -128,7 +131,7 @@ function AccountName({
 
 function Row({ label, children }: { readonly label: string; readonly children: ReactNode }) {
   return (
-    <div className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-3">
+    <div className="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3">
       <dt className="text-muted-foreground">{label}</dt>
       <dd className="min-w-0 text-foreground tabular-nums">{children}</dd>
     </div>
@@ -200,7 +203,17 @@ function SegmentPopover({
             {where}
           </Row>
         ) : null}
+        {account.instances.length > 1 ? (
+          <Row label={gt`Signed in on`}>
+            {[...new Set(account.instances.map((instance) => instance.displayName))].join(", ")}
+          </Row>
+        ) : null}
       </dl>
+      {account.instances.length > 1 ? (
+        <p className="-mt-1.5 text-muted-foreground">
+          <T>One login, one quota: these instances share this limit.</T>
+        </p>
+      ) : null}
       <dl className="flex flex-col gap-1 border-t border-border/60 pt-2.5">
         <Row
           label={
@@ -765,6 +778,8 @@ function PoolSection({
   const label = providerClients.get(pool.driver)?.label ?? String(pool.driver);
   const windows = displayLimitWindows(pool);
   const m = useMessages();
+  const accountCount = pool.accounts.length;
+  const instanceCount = pool.accounts.reduce((sum, account) => sum + account.instances.length, 0);
   return (
     <section className="flex flex-col gap-3">
       <div className="flex items-center gap-1">
@@ -777,6 +792,11 @@ function PoolSection({
             iconClassName="size-4 text-foreground/80"
           />
           {label}
+          {accountCount > 1 || instanceCount > 1 ? (
+            <span className="font-normal text-muted-foreground">
+              {` · ${accountCount} ${accountCount === 1 ? "account" : "accounts"}`}
+            </span>
+          ) : null}
         </h2>
         {links.map((link) => (
           <ExternalUsageInfo key={`${link.driver}:${link.url}`} link={link} />
