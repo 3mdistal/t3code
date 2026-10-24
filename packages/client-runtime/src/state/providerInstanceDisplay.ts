@@ -1,30 +1,6 @@
-import {
-  defaultInstanceIdForDriver,
-  PROVIDER_DISPLAY_NAMES,
-  type ProviderDriverKind,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import type { ProviderDriverKind } from "@t3tools/contracts";
 
-function humanizeSlug(slug: string): string {
-  return slug
-    .replace(/([a-z])([A-Z])/g, "$1 $2")
-    .replace(/[_-]+/g, " ")
-    .trim()
-    .replace(/\b\w/g, (char) => char.toUpperCase());
-}
-
-export function resolveProviderInstanceDisplayName(
-  snapshot: Pick<ServerProvider, "instanceId" | "driver" | "displayName">,
-): string {
-  const trimmedSnapshotName = snapshot.displayName?.trim();
-  const kindLabel = PROVIDER_DISPLAY_NAMES[snapshot.driver] ?? humanizeSlug(snapshot.driver);
-  if (trimmedSnapshotName && trimmedSnapshotName !== kindLabel) return trimmedSnapshotName;
-  if (snapshot.instanceId !== defaultInstanceIdForDriver(snapshot.driver)) {
-    const humanized = humanizeSlug(snapshot.instanceId);
-    if (humanized.length > 0) return humanized;
-  }
-  return trimmedSnapshotName || kindLabel;
-}
+export { resolveProviderInstanceDisplayName } from "@t3tools/shared/providerInstanceDisplay";
 
 // A letter with the combining marks after it, which NFC cannot always fold into one character.
 const glyphs = (word: string) => word.match(/\P{M}\p{M}*/gu) ?? [];

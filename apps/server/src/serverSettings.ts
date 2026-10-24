@@ -12,6 +12,7 @@ import {
   type ProviderInstanceMutation,
   defaultInstanceIdForDriver,
   isProviderDriverKind,
+  isReservedProviderInstanceId,
   ProviderDriverKind,
   ProviderInstanceId,
   resolveProviderInstanceEnabled,
@@ -267,9 +268,20 @@ export function applyProviderInstanceMutation(
   }
   const driver = providerInstances[mutation.instanceId]?.driver;
   delete providerInstances[mutation.instanceId];
+  const providerPools = Object.fromEntries(
+    Object.entries(settings.providerPools).map(([poolDriver, pool]) => [
+      poolDriver,
+      {
+        ...pool,
+        memberInstanceIds: pool.memberInstanceIds.filter(
+          (memberId) => memberId !== mutation.instanceId,
+        ),
+      },
+    ]),
+  );
   // Resetting a built-in default keeps its per-project switches; a custom id may be reused.
   if (driver === undefined || mutation.instanceId === defaultInstanceIdForDriver(driver)) {
-    return { ...settings, providerInstances };
+    return { ...settings, providerInstances, providerPools };
   }
   // A new instance given the same id must not inherit the removed one's per-project switch.
   const projectSettingsOverrides = { ...settings.projectSettingsOverrides };
@@ -278,7 +290,7 @@ export function applyProviderInstanceMutation(
     const { [mutation.instanceId]: _removed, ...others } = entry.providerInstances;
     projectSettingsOverrides[ProjectId.make(projectId)] = { ...entry, providerInstances: others };
   }
-  return { ...settings, providerInstances, projectSettingsOverrides };
+  return { ...settings, providerInstances, projectSettingsOverrides, providerPools };
 }
 
 /** `settings` with one server in a project's overrides set, or removed with `null`; the rest is kept. */
@@ -342,8 +354,10 @@ function ensureProviderInstanceMutationAllowed(
   settingsPath: string,
 ): Effect.Effect<void, ServerSettingsError> {
   if (
-    mutation.operation === "create" &&
-    Object.hasOwn(settings.providerInstances, mutation.instanceId)
+    mutation.operation !== "remove" &&
+    (isReservedProviderInstanceId(mutation.instanceId) ||
+      (mutation.operation === "create" &&
+        Object.hasOwn(settings.providerInstances, mutation.instanceId)))
   ) {
     return Effect.fail(
       new ServerSettingsError({
@@ -352,6 +366,39 @@ function ensureProviderInstanceMutationAllowed(
         providerInstanceId: mutation.instanceId,
       }),
     );
+  }
+  return Effect.void;
+}
+
+/**
+ * A built-in driver's default instance exists without a settings entry, and
+ * its id is the driver kind, so an unconfigured member resolves that way.
+ */
+const configuredInstanceDriver = (
+  settings: ServerSettings,
+  instanceId: ProviderInstanceId,
+): ProviderDriverKind | undefined =>
+  settings.providerInstances[instanceId]?.driver ??
+  (isProviderDriverKind(instanceId) ? instanceId : undefined);
+
+function ensureProviderPoolsValid(
+  settings: ServerSettings,
+  settingsPath: string,
+): Effect.Effect<void, ServerSettingsError> {
+  for (const [driver, pool] of Object.entries(settings.providerPools)) {
+    const seen = new Set<ProviderInstanceId>();
+    for (const memberId of pool.memberInstanceIds) {
+      if (seen.has(memberId) || configuredInstanceDriver(settings, memberId) !== driver) {
+        return Effect.fail(
+          new ServerSettingsError({
+            settingsPath,
+            operation: "validate-provider-pool",
+            providerInstanceId: memberId,
+          }),
+        );
+      }
+      seen.add(memberId);
+    }
   }
   return Effect.void;
 }
@@ -1731,17 +1778,28 @@ const make = Effect.gen(function* () {
     getSettings: getMaterializedSettings,
     updateSettings: (patch) =>
       updateAndPersistSettings(patch, (current) =>
-        ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(
-          Effect.as(applyServerSettingsPatch(current, patch)),
-        ),
+        Effect.gen(function* () {
+          yield* ensureSecretProviderWritesAllowed(patch, settingsPath);
+          const next = applyServerSettingsPatch(current, patch);
+          if (patch.providerPools !== undefined) {
+            yield* ensureProviderPoolsValid(next, settingsPath);
+          }
+          return next;
+        }),
       ),
     updateProviderInstance: (mutation, patch = {}) =>
       updateAndPersistSettings(patch, (current) =>
         Effect.gen(function* () {
           yield* ensureSecretProviderWritesAllowed(patch, settingsPath);
           yield* ensureProviderInstanceMutationAllowed(current, mutation, settingsPath);
-          const patched = applyServerSettingsPatch(current, patch);
-          return applyProviderInstanceMutation(patched, mutation);
+          const next = applyProviderInstanceMutation(
+            applyServerSettingsPatch(current, patch),
+            mutation,
+          );
+          if (patch.providerPools !== undefined) {
+            yield* ensureProviderPoolsValid(next, settingsPath);
+          }
+          return next;
         }),
       ),
     updateProjectMcpServer: (projectId, name, server) =>
