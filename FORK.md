@@ -124,6 +124,9 @@ the Account pools section of `docs/user/providers-claude.md`.
     accounts.
   - `apps/server/src/serverSettings.ts`: the `providerPools` key, and the reserved `pool_` instance ids. Pool
     validation lives in `ProviderPoolRouting.ts`.
+  - `packages/shared/src/serverSettings.ts` applies a pool patch with `applyProviderPoolsPatch`. A tick names one
+    account and the server applies it to the pool it holds, so quick ticks from a page that hasn't caught up all
+    land.
   - `runtimeLayer.ts` builds run execution over the orchestrator, because the usage-limit hook dispatches into it.
     It keeps upstream's layer order and reaches the orchestrator through `Layer.suspend`. Since v0.1.16 the replay
     harness runs that same graph (#53427), so tests swap the fork's parts through references: the harness's
