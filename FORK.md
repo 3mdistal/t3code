@@ -103,6 +103,23 @@ gone.
   reader, and calls the real repository, session and ticket verifiers, so a sync that bypasses the reserved
   lane fails CI whichever connection upstream otherwise chooses.
 
+### Stalled checkpoint captures can't hold up turns (`fork:`)
+
+On Oct 26, all four orchestration effect workers sat on `checkpoint.capture` effects for over a quarter of an hour.
+Seven turn starts and a steer waited behind them until the backend was killed. Three of those captures had already
+committed their checkpoint and were stuck in the workspace refresh that follows it.
+
+Since v0.1.17 upstream runs each kind of effect in its own lane of workers (#57401): captures share a housekeeping
+lane, so they can no longer hold up the effects that drive a turn. The fork's reserved share of workers went with
+that. What upstream still lacks is a bound on the refresh of the Changes panel and PR status after a capture: the
+fork runs at most two at a time, and drops one after five minutes. Since v0.1.11 upstream detaches that refresh,
+so the capture effect settles once its checkpoint is committed; the fork adds only the cap and the deadline.
+
+Upstream hasn't been asked yet.
+
+- `apps/server/src/orchestration-v2/RunFinalizationService.ts`: the cap and deadline on the refresh.
+- Tests: `apps/server/src/orchestration-v2/RunFinalizationService.fork.test.ts`.
+
 ### macOS signing without upstream's App ID (`fork:`)
 
 Upstream's passkey entitlements need a provisioning profile for upstream's App ID, which the fork can't get.
