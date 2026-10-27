@@ -6,6 +6,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
+import { deleteWorktreeFolder } from "./worktreeDeleteWorker.ts"; // fork: see FORK.md.
 
 const INDEX_LIST_MAX_BYTES = 64 * 1024 * 1024;
 // Git's own removal and the checks that mirror it share one bound.
@@ -245,16 +246,9 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
     .readFileString(gitFile)
     .pipe(Effect.mapError(() => notAWorktree));
   const failedToDelete = (cause: unknown) => refuse(`failed to delete '${worktreePath}'`, cause);
-  for (const name of yield* fileSystem
-    .readDirectory(worktreePath)
-    .pipe(Effect.mapError(failedToDelete))) {
-    if (name === ".git") continue;
-    yield* fileSystem
-      .remove(path.join(worktreePath, name), { recursive: true })
-      .pipe(Effect.mapError(failedToDelete));
-  }
-  yield* fileSystem.remove(gitFile).pipe(Effect.mapError(failedToDelete));
-  yield* fileSystem.remove(worktreePath, { recursive: true }).pipe(
+  // fork: one worker walk deletes the entries, then `.git`, then the folder, not Node's `rm`,
+  // which starves the file pool. See FORK.md.
+  yield* deleteWorktreeFolder(worktreePath).pipe(
     Effect.tapError(() => fileSystem.writeFileString(gitFile, gitFileContents).pipe(Effect.ignore)),
     Effect.mapError(failedToDelete),
   );
