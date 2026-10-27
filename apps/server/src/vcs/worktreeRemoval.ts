@@ -6,7 +6,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
-import { deleteWorktreeFolder } from "./worktreeDeleteWorker.ts"; // fork: see FORK.md.
+import { deleteWorktreeFolder, oneRemovalAtATime } from "./worktreeDeleteWorker.ts"; // fork: see FORK.md.
 
 const INDEX_LIST_MAX_BYTES = 64 * 1024 * 1024;
 // Git's own removal and the checks that mirror it share one bound.
@@ -54,7 +54,8 @@ export const isLinkedWorktree = Effect.fn("WorktreeRemoval.isLinkedWorktree")(fu
  * Git's removal checks, delete with Node's `rm`, which unlinks junctions without following them,
  * and only then let Git remove the metadata.
  */
-export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorktree")(function* <
+// fork: exported below, where Windows removals run one at a time. See FORK.md.
+const removeLinkedWorktreeNow = Effect.fn("WorktreeRemoval.removeLinkedWorktree")(function* <
   A,
   E,
   R,
@@ -246,10 +247,11 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
     .readFileString(gitFile)
     .pipe(Effect.mapError(() => notAWorktree));
   const failedToDelete = (cause: unknown) => refuse(`failed to delete '${worktreePath}'`, cause);
-  // fork: one worker walk deletes the entries, then `.git`, then the folder, not Node's `rm`,
-  // which starves the file pool. See FORK.md.
+  // fork: one worker walk deletes the entries, then `.git` (in any case), then the folder, not
+  // Node's `rm`, which starves the file pool. `.git` comes back on interruption too, which can land
+  // just after it goes. See FORK.md.
   yield* deleteWorktreeFolder(worktreePath).pipe(
-    Effect.tapError(() => fileSystem.writeFileString(gitFile, gitFileContents).pipe(Effect.ignore)),
+    Effect.onError(() => fileSystem.writeFileString(gitFile, gitFileContents).pipe(Effect.ignore)),
     Effect.mapError(failedToDelete),
   );
   // The folder is gone, so Git only drops the worktree's metadata. The caller's `cwd` may
@@ -267,3 +269,8 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
     commonDir,
   );
 }, Effect.scoped);
+
+// fork: see FORK.md.
+export const removeLinkedWorktree = <A, E, R>(
+  input: Parameters<typeof removeLinkedWorktreeNow<A, E, R>>[0],
+) => oneRemovalAtATime(removeLinkedWorktreeNow(input));
