@@ -19,7 +19,14 @@ import {
   resolveSelectionToolbarPosition,
 } from "~/lib/selectionActions";
 import { Button } from "../ui/button";
+import { Kbd } from "../ui/kbd";
 import { BackgroundThreadContext } from "./backgroundThread";
+// fork: Mod+L presses Cite. See FORK.md.
+import {
+  citeSelectionAriaKeyShortcuts,
+  citeSelectionShortcutLabel,
+  isCiteSelectionShortcut,
+} from "./citeSelectionShortcut";
 
 export function AssistantSelectionToolbar({
   viewport,
@@ -48,6 +55,7 @@ export function AssistantSelectionToolbar({
     sourceAnchor: AssistantCitationSourceAnchor;
   } | null>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
+  const citeRef = useRef<HTMLButtonElement>(null); // fork: Mod+L presses Cite. See FORK.md.
   const actionsRef = useRef<ReturnType<typeof observeSelectionActions> | null>(null);
   const backgroundThread = use(BackgroundThreadContext);
   const gt = useGT();
@@ -180,11 +188,21 @@ export function AssistantSelectionToolbar({
       event.stopPropagation();
       action.focus({ preventScroll: true });
     };
+    // fork: Mod+L clicks Cite while it shows, so a disabled button ignores it too. See FORK.md.
+    const citeOnShortcut = (event: KeyboardEvent) => {
+      const citeButton = citeRef.current;
+      if (!citeButton || event.defaultPrevented || !isCiteSelectionShortcut(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      citeButton.click();
+    };
     // Tab belongs to the foreground chat; a background timeline only follows its selection.
     if (!backgroundThread) document.addEventListener("keydown", focusActions, true);
+    document.addEventListener("keydown", citeOnShortcut, true);
     document.addEventListener("selectionchange", actions.selectionChanged);
     return () => {
       document.removeEventListener("keydown", focusActions, true);
+      document.removeEventListener("keydown", citeOnShortcut, true);
       document.removeEventListener("selectionchange", actions.selectionChanged);
       actions.dispose();
       actionsRef.current = null;
@@ -238,14 +256,18 @@ export function AssistantSelectionToolbar({
           type="button"
           size="sm"
           variant="ghost"
+          ref={citeRef} // fork: see FORK.md.
           disabled={tooLong}
           aria-label={tooLong ? gt`Selection is too long to cite` : gt`Cite selection in composer`}
+          aria-keyshortcuts={tooLong ? undefined : citeSelectionAriaKeyShortcuts()} // fork: see FORK.md.
           onClick={cite}
         >
           <QuoteIcon aria-hidden="true" />
           {tooLong
             ? gt`Shorten selection`
             : gt({ context: "verb, button that quotes the selected text" })`Cite`}
+          {/* fork: Mod+L presses Cite. See FORK.md. */}
+          {tooLong ? null : <Kbd className="-me-0.5">{citeSelectionShortcutLabel()}</Kbd>}
         </Button>
       ) : null}
       {onAskInSideChat ? (
