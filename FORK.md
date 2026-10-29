@@ -460,6 +460,23 @@ show during a drag stay hidden here: they'd sit over folder rows, which don't mo
   drag labels stay hidden.
 - Tests: `apps/web/src/components/sidebar/boringPinDrag.fork.test.ts`.
 
+### Mod+L cites selected assistant text (`fork:`)
+
+Selecting text in an assistant reply shows upstream's selection toolbar, with its Cite button. Upstream v0.1.16
+(#52017) made citing a keybinding command, `chat.citeSelection`, and left it unbound. The fork binds it to Mod+L by
+default, Cmd+L on a Mac or Ctrl+L elsewhere, the way Cursor's Cmd+L adds a selection to chat, and the button shows
+the shortcut. The fork's own key listener is gone, so the shortcut can now be changed in Settings like any other.
+
+The server writes a new default into `keybindings.json`, as it does for upstream's. Stock v0.1.16 and later know the
+command; an older stock T3 reports that line as an invalid entry. The preview's Mod+L (`preview.focusUrl`) is
+unchanged, since the new rule stops where the preview or a terminal has focus.
+
+- `packages/shared/src/keybindings.ts`: the default rule.
+- `apps/web/src/components/chat/AssistantSelectionToolbar.tsx`: a `Kbd` on the Cite button, whatever key it's bound
+  to, and none while the selection is too long to cite.
+- `docs/user/keybindings.md`: names the default.
+- Tests: `apps/web/src/components/chat/AssistantSelectionToolbar.fork.browser.test.tsx`.
+
 ### Fork CI, release and sync (`fork:`)
 
 - Only the fork's own workflows run here: `fork-ci.yml`, `fork-release.yml`, `fork-windows-tests.yml`,

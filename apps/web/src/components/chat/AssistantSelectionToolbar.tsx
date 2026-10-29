@@ -9,7 +9,11 @@ import { useGT } from "gt-react";
 import { MessagesSquareIcon, QuoteIcon, Volume2Icon } from "lucide-react";
 import { use, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { resolveShortcutCommand, type ShortcutMatchContext } from "~/keybindings";
+import {
+  resolveShortcutCommand,
+  shortcutLabelForCommand,
+  type ShortcutMatchContext,
+} from "~/keybindings";
 import {
   captureAssistantTextSelection,
   type AssistantCitationSourceAnchor,
@@ -24,6 +28,7 @@ import {
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import { Button } from "../ui/button";
+import { Kbd } from "../ui/kbd";
 import { usePortalContainer } from "../ui/portal-container";
 import { BackgroundThreadContext, HiddenThreadContext } from "./backgroundThread";
 
@@ -246,6 +251,8 @@ export function AssistantSelectionToolbar({
     dismiss();
   };
   if (!onCite && !onAskInSideChat && !readable) return null;
+  // fork: Cite shows its shortcut. See FORK.md.
+  const citeShortcut = tooLong ? null : shortcutLabelForCommand(keybindings, "chat.citeSelection");
   return createPortal(
     <div
       ref={toolbarRef}
@@ -276,6 +283,7 @@ export function AssistantSelectionToolbar({
           {tooLong
             ? gt`Shorten selection`
             : gt({ context: "verb, button that quotes the selected text" })`Cite`}
+          {citeShortcut ? <Kbd className="-me-0.5">{citeShortcut}</Kbd> : null}
         </Button>
       ) : null}
       {onAskInSideChat ? (
