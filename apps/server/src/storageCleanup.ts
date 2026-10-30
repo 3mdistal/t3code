@@ -419,6 +419,7 @@ const make = Effect.gen(function* () {
             'printf "%s\\0" "$toplevel/$sm_path"',
           ],
           maxOutputBytes: 64 * 1024,
+          appendTruncationMarker: true, // fork: incomplete, not failed, past the limit, see FORK.md.
         });
         if (submodules.stdoutTruncated || submodules.stderrTruncated) return incomplete;
         for (const submodule of submodules.stdout.split("\0").filter(Boolean)) {
@@ -1045,6 +1046,7 @@ const make = Effect.gen(function* () {
           cwd,
           args,
           maxOutputBytes,
+          appendTruncationMarker: true, // fork: keeps, not fails, past the limit, see FORK.md.
         });
       const admin = yield* inspect(["rev-parse", "--absolute-git-dir"]);
       if (admin.stdoutTruncated || admin.stderrTruncated)
