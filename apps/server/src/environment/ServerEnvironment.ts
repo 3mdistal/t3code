@@ -30,6 +30,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { isSpeechPlatformSupported } from "../speech/platform.ts";
 import { opensWindowsDrivePaths } from "../workspace/hostDrivePath.ts";
+import { TRIAGE_ENABLED } from "../triage/triageOff.ts"; // fork: see FORK.md.
 import { resolveServerEnvironmentLabel } from "./ServerEnvironmentLabel.ts";
 import { detectServerEnvironmentMachineKind } from "./ServerEnvironmentMachine.ts";
 
@@ -296,7 +297,7 @@ export const make = Effect.gen(function* () {
       ignoredFileListing: true,
       ignoredFileSearch: true,
       windowsDrivePaths,
-      triage: true,
+      triage: TRIAGE_ENABLED, // fork: off, see FORK.md.
       oneTimeSchedules: true,
       freshContext: true,
       scheduledTaskThreadModes: true,
