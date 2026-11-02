@@ -397,9 +397,14 @@ Users read about it in the Memory and CPU limits section of `docs/user/remote-ac
   - On Windows a Claude background command outlives an interrupt, so Stop now ends background commands first,
     through the adapter's `stopBackgroundTasks` (Claude's `query.stopTask`, for the IDs in its roster). Closing the
     session ends them too since v0.1.16 (#52705), but Stop now leaves a session open while its turn waits on Alice.
-    Codex has no such method, because interrupting its turn already ends its background terminals. Both were checked
-    for real on Windows. A pull request watch keeps running, and a delegated child's task is held through its own
-    thread.
+    Codex has no such method, because interrupting its turn already ends its terminals that have a console. A pull
+    request watch keeps running, and a delegated child's task is held through its own thread.
+  - On Windows, interrupting a Codex turn ends a foreground command's shell and leaves what the shell started running,
+    with no parent left to find it by. T3's own Stop button does the same, and this fork leaves that alone. Stop now
+    reads the process table before it acts on a new turn (`ProcessTree.ts`, about half a second), then every 2 seconds
+    for 14 seconds ends anything under this server whose parent has died since (`orphanedProcesses`). A shell that
+    hasn't died isn't touched, so a thread Alice has started keeps its commands, and the servers a provider keeps stay
+    up. It also ends what any other process under T3 left behind in those seconds. Other platforms don't read.
   - Claude reports an interrupted tool call as the user rejecting it, and agents read that as a no. So the notes say
     nobody refused anything, and that whatever was running has to be started again.
   - A child T3 interrupted to hold is still working: `delegatedTaskProgress` counts a held queued run as active when
@@ -452,6 +457,8 @@ Users read about it in the Memory and CPU limits section of `docs/user/remote-ac
   - Pause all holds what T3 runs. A steer into a turn that's still finishing joins that turn, and an agent CLI started
     outside T3 is only held at the hook, for its subagents.
   - An agent restarts its interrupted work by choice, from the note. T3 doesn't replay a tool call.
+  - Ending what an interrupted Codex command left running takes up to about 5 seconds, so quitting T3 sooner than that
+    can leave it behind. Whether a Codex command outlives an interrupt on macOS hasn't been checked.
   - The interrupt and the note are separate dispatches, so a child that finalizes between them could give its parent
     a false "[interrupted]". A Codex turn waiting on Alice keeps its question and may keep a background command, since
     only an interrupt ends those.
