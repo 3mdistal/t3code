@@ -236,6 +236,7 @@ import {
   restrictBelowSidebarLabel,
   restrictCarriedRowsToScrollContent,
 } from "./Sidebar.drag";
+import { createBoringSidebarSortingStrategy } from "./sidebar/boringPinDrag"; // fork: see FORK.md.
 import { SidebarPointerSensor } from "./Sidebar.pointer";
 import { createSidebarListMotion } from "./Sidebar.motion";
 import { createSidebarShiftGuard } from "./Sidebar.shiftGuard";
@@ -379,11 +380,13 @@ function SidebarSortableContext({
   settledVisibleCount,
   routeThreadKey,
   snoozedThreadCount,
+  pinnedOnly, // fork: see FORK.md.
 }: Required<
   Omit<Parameters<typeof createSidebarSortingStrategy>[0], "cardHeight" | "slimHeight">
 > & {
   dragging: boolean;
   children: ReactNode;
+  pinnedOnly: boolean;
 }) {
   const strategy = dragging
     ? createSidebarSortingStrategy({
@@ -397,7 +400,10 @@ function SidebarSortableContext({
       })
     : IDLE_SORTING_STRATEGY;
   return (
-    <SortableContext items={items.map(sidebarListItemId)} strategy={strategy}>
+    <SortableContext
+      items={items.map(sidebarListItemId)}
+      strategy={pinnedOnly ? createBoringSidebarSortingStrategy(items, strategy) : strategy} // fork: see FORK.md.
+    >
       {children}
     </SortableContext>
   );
@@ -2046,9 +2052,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   };
 
   // Folder rows drag out to the composer or onto another project's folder. Folders own their
-  // order, so nothing sorts in the list.
+  // order, so nothing sorts in the list but Pinned, which sits above them.
   const isContextDrag =
-    projectFolders !== null ||
+    (projectFolders !== null && dragState?.activeSection !== "pinned") || // fork: see FORK.md.
     dragState?.contextDrag === true ||
     dragState?.activeSection === "working";
   const dragTargetSection = isContextDrag ? null : (dragState?.targetSection ?? null);
@@ -2637,6 +2643,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const target = resolveSidebarDropTarget(sidebarListItems, activeKey, overId);
     if (target === null) return null;
     const outline = groupOutlines.get(activeKey);
+    // fork: in project folders only pinned rows reorder, and only within Pinned. See FORK.md.
+    if (
+      projectFolders !== null &&
+      (target.section !== "pinned" ||
+        (sectionByThreadKey.get(activeKey) ?? outline?.section) !== "pinned")
+    )
+      return null;
     if (outline) {
       const pinned = target.section === "pinned";
       const order = pinned ? target.pinnedOrder : target.activeOrder;
@@ -2729,7 +2742,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           activationY: dragActivationY ?? null,
         });
   const handleThreadDragEnd = (event: DragEndEvent) => {
-    if (projectFolders !== null) return;
+    // fork: planDrop keeps project folders to pinned rows. See FORK.md.
     // dnd-kit publishes `over` in an effect, one commit behind the measured collisions.
     const overId = event.collisions?.[0]?.id ?? event.over?.id;
     const planned = overId === undefined ? null : planDrop(String(event.active.id), String(overId));
@@ -4018,6 +4031,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 settledVisibleCount={settledVisibleCount}
                 routeThreadKey={routeRowThreadKey}
                 snoozedThreadCount={snoozedThreads.length}
+                pinnedOnly={projectFolders !== null}
               >
                 <ul
                   ref={attachTreeRef}
@@ -4349,7 +4363,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               key="pinned-header"
                               marker="pinned-header"
                               label={gt({ context: "sidebar section" })`Pinned`}
-                              visible={from !== null}
+                              visible={from !== null && projectFolders === null} // fork: see FORK.md.
                               isDropTarget={dragTargetSection === "pinned"}
                             />,
                           );
@@ -4360,7 +4374,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               key="pinned-divider"
                               marker="pinned-divider"
                               label={gt({ context: "sidebar section" })`Active`}
-                              visible={from !== null}
+                              visible={from !== null && projectFolders === null} // fork: see FORK.md.
                               isDropTarget={dragTargetSection === "active"}
                             />,
                           );
