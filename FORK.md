@@ -304,6 +304,23 @@ popover.
 - `apps/desktop/src/updates/releaseNotes.ts`: a list item's opening paragraph stays on its bullet.
 - Tests: `apps/desktop/src/updates/releaseNotes.fork.test.ts`.
 
+### Pinned threads drag in the boring sidebar (`fork:`)
+
+In the boring sidebar (Settings > Labs), upstream lets a row drag only out to the composer (#26724) or onto
+another project's folder, which moves it there (#53170), because project folders draw their rows in a different
+order from the list that sorting reads. Pinned rows sit above the folders in list order, though, so they can reorder
+among themselves again, and still do both of upstream's drags. A pinned row or pinned thread group (#51169) drops
+only within Pinned, through the same plan and write the flat sidebar uses, so it joins and leaves groups the same way
+and holds after a reload and on other machines. Folder rows don't reorder. The Pinned and Active labels that
+show during a drag stay hidden here: they'd sit over folder rows, which don't move apart to make room.
+
+- `apps/web/src/components/sidebar/boringPinDrag.ts`: `createBoringSidebarSortingStrategy` applies upstream's
+  sorting strategy to pinned rows only.
+- `apps/web/src/components/Sidebar.tsx`: a pinned row's drag isn't a composer-only drag (`isContextDrag`);
+  `SidebarSortableContext` uses the strategy in the boring sidebar, `planDrop` keeps drops there to Pinned, and the
+  drag labels stay hidden.
+- Tests: `apps/web/src/components/sidebar/boringPinDrag.fork.test.ts`.
+
 ### Fork CI, release and sync (`fork:`)
 
 - Only the fork's own workflows run here: `fork-ci.yml`, `fork-release.yml`, `fork-windows-tests.yml`,
