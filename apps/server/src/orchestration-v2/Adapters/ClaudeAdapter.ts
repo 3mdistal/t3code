@@ -17647,6 +17647,32 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             );
             stop.accepted = true;
           }),
+          // fork: limits, see FORK.md. On Windows a background command outlives an interrupt.
+          stopBackgroundTasks: Effect.fn("ClaudeAdapter.stopBackgroundTasks")(function* ({
+            providerThread,
+            taskIds,
+          }) {
+            const liveQuery = yield* Ref.get(queryContext);
+            const nativeThreadId = providerThread.nativeThreadRef?.nativeId;
+            if (
+              liveQuery === null ||
+              liveQuery.stopping ||
+              nativeThreadId == null ||
+              liveQuery.nativeThreadId !== nativeThreadId
+            ) {
+              return;
+            }
+            const roster = rosterForNativeThread(
+              yield* Ref.get(pendingBackgroundTasksByNativeThread),
+              nativeThreadId,
+            );
+            yield* Effect.forEach(
+              taskIds.filter((taskId) => roster.has(taskId)),
+              (taskId) =>
+                liveQuery.query.stopTask(taskId).pipe(Effect.timeout("5 seconds"), Effect.ignore),
+              { concurrency: "unbounded", discard: true },
+            );
+          }),
           awaitBackgroundTasks: Effect.fn("ClaudeAdapter.awaitBackgroundTasks")(
             function* ({ providerThread, taskIds, awaited, needsUserAction }) {
               const requestedNativeThreadId = providerThread.nativeThreadRef?.nativeId;
