@@ -26,16 +26,16 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import * as ClaudeAdapterV2 from "./ClaudeAdapterV2.ts";
+import * as ClaudeAdapter from "./ClaudeAdapter.ts";
 
 const SESSION = "session-under-test";
 const FORK = "session-forked";
 const threadId = ThreadId.make("thread:lost-session");
 const modelSelection = {
-  instanceId: ProviderInstanceId.make(ClaudeAdapterV2.CLAUDE_PROVIDER),
+  instanceId: ProviderInstanceId.make(ClaudeAdapter.CLAUDE_PROVIDER),
   model: "claude-sonnet-4-6",
 } satisfies ModelSelection;
-const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
   runtimeMode: "full-access",
   interactionMode: "default",
   cwd: "/workspace",
@@ -49,8 +49,8 @@ const makeHome = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const configDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-lost-" });
-  const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
-    instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+  const adapter = yield* ClaudeAdapter.makeClaudeAdapter({
+    instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
     settings,
     environment: { CLAUDE_CONFIG_DIR: configDir },
     attachmentsDir: configDir,
@@ -59,6 +59,7 @@ const makeHome = Effect.gen(function* () {
     random: yield* SecureRandom.SecureRandom,
     idAllocator: yield* IdAllocator.IdAllocatorV2,
     queryRunner: {
+      keepsTranscriptsOnDisk: true,
       allocateSessionId: Effect.succeed(SESSION),
       open: () =>
         Effect.succeed({
@@ -110,7 +111,7 @@ const makeHome = Effect.gen(function* () {
 });
 
 const startPromptedTurn = Effect.fn("startPromptedTurn")(function* (
-  runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+  runtime: ProviderAdapter.ProviderAdapterSessionRuntime,
   providerThread: OrchestrationV2ProviderThread,
 ) {
   const now = yield* DateTime.now;
@@ -157,7 +158,7 @@ const startPromptedTurn = Effect.fn("startPromptedTurn")(function* (
   });
 });
 
-describe("ClaudeAdapterV2 assertNativeThreadResumable", () => {
+describe("ClaudeAdapter assertNativeThreadResumable", () => {
   it.effect("fails when no project folder holds the transcript of a thread with turns", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -213,7 +214,7 @@ describe("ClaudeAdapterV2 assertNativeThreadResumable", () => {
         const pinned = {
           ...home.providerThread,
           nativeConversationHeadRef: {
-            driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+            driver: ClaudeAdapter.CLAUDE_PROVIDER,
             nativeId: "message-at-head",
             strength: "weak" as const,
           },

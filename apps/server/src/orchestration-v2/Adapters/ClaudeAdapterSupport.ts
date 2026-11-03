@@ -289,6 +289,8 @@ export interface ClaudeAgentSdkSubagentLookupInput {
 }
 
 export interface ClaudeAgentSdkQueryRunnerShape {
+  /** fork: a replayed session has no files to look for. See FORK.md, "A Claude session that was never saved recovers". */
+  readonly keepsTranscriptsOnDisk?: true;
   readonly allocateSessionId: Effect.Effect<string, ClaudeAgentSdkQueryRunnerError>;
   readonly open: (
     input: ClaudeAgentSdkQueryOpenInput,
@@ -368,6 +370,8 @@ export const layerQueryRunner: Layer.Layer<
     const getRunner = Cache.get(cache, "runner");
 
     return ClaudeAgentSdkQueryRunner.of({
+      // fork: it loads the real query runner, which keeps transcripts on disk. See FORK.md.
+      keepsTranscriptsOnDisk: true,
       // The loaded runner owns the `ClaudeAgentSdkQueryRunner.*` spans.
       allocateSessionId: Effect.flatMap(getRunner, (runner) => runner.allocateSessionId),
       open: Effect.fnUntraced(function* (input) {

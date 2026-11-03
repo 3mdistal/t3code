@@ -2381,6 +2381,8 @@ export const makeClaudeQueryRunner = (
     });
 
     return ClaudeAgentSdkQueryRunner.of({
+      // fork: see FORK.md, "A Claude session that was never saved recovers".
+      keepsTranscriptsOnDisk: true,
       allocateSessionId: random.uuidV4(),
       open: Effect.fn("ClaudeAgentSdkQueryRunner.open")(function* (
         input: ClaudeAgentSdkQueryOpenInput,
@@ -17316,6 +17318,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             }) {
               const nativeThreadId = threadInput.providerThread.nativeThreadRef?.nativeId;
               if (
+                queryRunner.keepsTranscriptsOnDisk !== true ||
                 nativeThreadId === undefined ||
                 nativeThreadId === null ||
                 (yield* Ref.get(queryContext))?.nativeThreadId === nativeThreadId ||
