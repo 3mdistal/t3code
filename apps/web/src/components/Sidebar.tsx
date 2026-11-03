@@ -587,7 +587,14 @@ function useSidebarThreads(input: {
     parkedRouteThreadKey: shelfRouteThreadKey,
     settledLimit: settledVisibleCount,
     isListedSettled: olderSettledShelf.isListed,
-    unloadedSettledCount: olderSettledShelf.unloadedCount(partition.visibleThreads),
+    unloadedSettledCount: olderSettledShelf.unloadedCount([
+      ...partition.visibleThreads,
+      // fork: sidebar filter and sort, see FORK.md. Hidden by a filter, but loaded.
+      ...filterVisibleThreadListThreads(view.hiddenThreads, {
+        scopedProjectKeys,
+        delegatedUnderParent,
+      }),
+    ]),
   });
   useOlderSettledShelfGrowth(olderSettledShelf, shelves.listedSettledThreads);
   const {
@@ -1506,18 +1513,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     threadTagsOf,
   );
   const sidebarViewFiltering = hasSidebarViewFilters(sidebarView);
+  const shownBySidebarView = (thread: (typeof threads)[number]) =>
+    // The open thread stays listed, so a filter never hides where the user is.
+    threadShellKey(thread) === routeRowThreadKey ||
+    matchesSidebarViewFilters(sidebarView, {
+      tags: threadTagsOf(thread),
+      status: sidebarViewStatusOf(thread),
+      pinned: thread.pinnedAt != null,
+      openPullRequest: hasOpenPullRequest(thread),
+    });
   const sidebarViewThreads = sidebarViewFiltering
-    ? listedThreads.filter(
-        (thread) =>
-          // The open thread stays listed, so a filter never hides where the user is.
-          threadShellKey(thread) === routeRowThreadKey ||
-          matchesSidebarViewFilters(sidebarView, {
-            tags: threadTagsOf(thread),
-            status: sidebarViewStatusOf(thread),
-            pinned: thread.pinnedAt != null,
-            openPullRequest: hasOpenPullRequest(thread),
-          }),
-      )
+    ? listedThreads.filter(shownBySidebarView)
     : listedThreads;
   const {
     workingShelfEnabled,
@@ -1588,6 +1594,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           sidebarViewStatusOf(thread),
           isSidebarViewUnread(thread, localLastVisitedAtById[threadShellKey(thread)]),
         ),
+      hiddenThreads: sidebarViewFiltering
+        ? threads.filter((thread) => !shownBySidebarView(thread))
+        : [],
     },
   });
 
