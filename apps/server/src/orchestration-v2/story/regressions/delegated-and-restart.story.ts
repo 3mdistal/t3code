@@ -75,7 +75,7 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
         Story.turnStarts(t1),
 
         // Second restart -> server chains continuation #2 cleanly and completes.
-        Story.advance("1 second"),
+        Story.advance("3 seconds"), // fork: restart starts are three seconds apart, see FORK.md.
         Story.reconcile("startup"),
         Story.turnStarts(t1),
         Story.emit(Provider.turnCompleted(t1)),
