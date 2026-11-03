@@ -17,6 +17,7 @@ import {
   RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as RestartPacing from "./RestartPacing.ts"; // fork: see FORK.md.
 import * as Context from "effect/Context";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
@@ -304,6 +305,10 @@ export interface EffectOutboxV2Shape {
     threadId: ThreadId,
     messageId?: MessageId,
   ) => Effect.Effect<ReadonlyArray<string>, EffectOutboxError>;
+  // fork: a clean shutdown can leave only queued runs in the recovery projection; see FORK.md.
+  readonly hasPendingRestartContinuation: (
+    threadId: ThreadId,
+  ) => Effect.Effect<boolean, EffectOutboxError>;
   readonly listByCommandId: (
     commandId: CommandId,
   ) => Effect.Effect<ReadonlyArray<OrchestrationEffectV2>, EffectOutboxError>;
@@ -402,10 +407,14 @@ const rowToEffect = (row: EffectRow) =>
     })),
   );
 
+// fork: only the turns lane claims provider starts, which restart pacing spaces out. See FORK.md.
+const pacesStarts = (lane: EffectLane | undefined) => lane === undefined || lane === "turns";
+
 export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = Layer.effect(
   EffectOutboxV2,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const startPacing = yield* RestartPacing.makeStartPacing; // fork: see FORK.md.
     const available = {
       control: yield* Queue.dropping<void>(64),
       turns: yield* Queue.dropping<void>(64),
@@ -693,6 +702,16 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               : new EffectOutboxError({ operation: "first-steer", cause }),
           ),
         ),
+      // fork: see FORK.md.
+      hasPendingRestartContinuation: Effect.fn("EffectOutbox.hasPendingRestartContinuation")(
+        function* (threadId) {
+          const rows = yield* sql`SELECT 1 FROM orchestration_v2_effect_outbox
+          WHERE status IN ('pending', 'running') AND effect_type = 'provider-runtime.continue'
+            AND thread_id = ${threadId} LIMIT 1`.pipe(NodeSqliteClient.readOnly);
+          return rows.length > 0;
+        },
+        Effect.mapError((cause) => new EffectOutboxError({ operation: "pending-restart", cause })),
+      ),
       cancelUnsettled: Effect.fn("EffectOutbox.cancelUnsettled")(
         function* ({ threadId, threadIds, effectTypes, reason }) {
           const targetThreadIds = Array.from(new Set(threadIds ?? [threadId]));
@@ -785,6 +804,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           const eligible = sql`
             FROM orchestration_v2_effect_outbox AS candidate
             WHERE ${claimableCandidatePredicate(nowIso, excludeRestartContinuations, lane, delegateFilter)}
+              AND (${pacesStarts(lane) ? startPacing.ready(now) : sql`1 = 1`}) -- fork: see FORK.md.
               AND ${excludeRestartContinuations ? sql`candidate.effect_type != 'provider-runtime.continue'` : sql`1 = 1`}
           `;
           const first = sql`ORDER BY candidate.available_at, candidate.created_at, candidate.effect_id LIMIT 1`;
@@ -837,6 +857,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             if (row === undefined) return Option.none();
             const decoded = yield* Effect.result(rowToEffect(row));
             if (Result.isSuccess(decoded)) {
+              yield* startPacing.claimed(decoded.success.request, now); // fork: see FORK.md.
               cancellationSignals.set(row.effect_id, Deferred.makeUnsafe<void>());
               return Option.some(decoded.success);
             }
@@ -853,17 +874,21 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             });
           }
         },
+        // fork: claims that can start restored work take turns, see FORK.md.
+        (effect, { lane }) => (pacesStarts(lane) ? startPacing.withClaimLock(effect) : effect),
         Effect.mapError((cause) =>
           isEffectOutboxError(cause) ? cause : new EffectOutboxError({ operation: "claim", cause }),
         ),
       ),
       nextClaimableAt: Effect.fnUntraced(
         function* ({ lane, delegateFilter }: ClaimOptions = {}) {
+          const paced = pacesStarts(lane); // fork: see FORK.md.
           const rows = yield* sql<{ readonly available_at: string | null }>`
-            SELECT candidate.available_at AS available_at
+            SELECT ${paced ? startPacing.deadline() : sql`candidate.available_at`} AS available_at -- fork: see FORK.md.
             FROM orchestration_v2_effect_outbox AS candidate
             WHERE ${claimableCandidatePredicate(undefined, false, lane, delegateFilter)}
-            ORDER BY candidate.available_at, candidate.created_at, candidate.effect_id
+              AND (${paced ? startPacing.capacity() : sql`1 = 1`}) -- fork: see FORK.md.
+            ORDER BY ${paced ? sql`available_at` : sql`candidate.available_at`}, candidate.created_at, candidate.effect_id
             LIMIT 1
           `.pipe(NodeSqliteClient.readOnly, Effect.withTracerEnabled(false));
           const availableAt = rows[0]?.available_at;
