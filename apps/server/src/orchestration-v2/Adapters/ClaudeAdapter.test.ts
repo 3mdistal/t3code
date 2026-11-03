@@ -7491,7 +7491,8 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
           h.publishedRoster().map((t) => t.taskId),
           WAKE_TASK_ID,
         );
-        assert.isFalse(yield* h.hasPendingBackgroundWork);
+        // fork: an empty roster level can't erase the awaited command's hold; see FORK.md.
+        assert.isTrue(yield* h.hasPendingBackgroundWork);
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
@@ -8667,7 +8668,8 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         }
         yield* h.claude.emitAndWait(wakeNotification);
         if (emptyLevel === "after") yield* h.claude.emitAndWait(F.bgTasksChanged([]));
-        assert.isFalse(yield* h.hasPendingBackgroundWork);
+        // fork: the awaited command keeps owning its wake until the wake run takes it; see FORK.md.
+        assert.isTrue(yield* h.hasPendingBackgroundWork);
 
         yield* h.claude.emitAndWait(wakeTurnInit);
         yield* h.startWakeTurn("Background task completed.", {
