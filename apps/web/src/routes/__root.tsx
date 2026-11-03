@@ -22,6 +22,7 @@ import { AddProjectToMachineDialogHost } from "../components/AddProjectToMachine
 import { ThreadHandoffDialogHost } from "../components/chat/ThreadHandoffDialog";
 import { ThreadGroupDialogHost } from "../components/ThreadGroupDialog";
 import { ThreadPopoutHost } from "../components/ThreadPopoutHost";
+import { NewThreadTagDialogHost } from "../components/sidebar/NewThreadTagDialog"; // fork: thread tags, see FORK.md.
 import { GuestShareDialogHost } from "../components/chat/GuestShareControls";
 import { ThreadWorkspaceDialogHost } from "../components/chat/ThreadWorkspaceDialog";
 import { ConfirmDialogHost } from "../components/ConfirmDialogHost";
@@ -211,6 +212,7 @@ function RootRouteBranch() {
       <WorktreeLayoutApprovalDialogHost />
       <CustomSnoozeDialogHost />
       <ThreadGroupDialogHost />
+      <NewThreadTagDialogHost /> {/* fork: thread tags, see FORK.md. */}
       <GuestShareDialogHost />
       <ThreadHandoffDialogHost />
       <ThreadWorkspaceDialogHost />

@@ -1,4 +1,9 @@
-import type { ContextMenuItem, KeybindingCommand, ThreadGroup } from "@t3tools/contracts";
+import {
+  type ContextMenuItem,
+  hasAnyThreadTag, // fork: thread tags, see FORK.md.
+  type KeybindingCommand,
+  type ThreadGroup,
+} from "@t3tools/contracts";
 import type { SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
 import { msg } from "gt-react";
 
@@ -21,6 +26,10 @@ export type ThreadActionMenuId =
   | `snooze:${string}`
   | "unsnooze"
   | GroupMenuId
+  // fork: thread tags, see FORK.md.
+  | "tags"
+  | `tag:${string}`
+  | "tag-new"
   | "rename"
   | "regenerate-title"
   | "mark-unread"
@@ -101,6 +110,14 @@ export function buildDraftActionMenuItems(
   ];
 }
 
+// fork: thread tags, see FORK.md.
+export interface ThreadTagMenuState {
+  /** Every tag in use on the thread's server. */
+  readonly all: ReadonlyArray<string>;
+  readonly selected: ReadonlyArray<string>;
+  readonly canEdit: boolean;
+}
+
 export interface ThreadActionMenuState {
   readonly canOperate: boolean;
   /** Settle, snooze and their undo stay available until the host denies the operate scope. */
@@ -142,6 +159,8 @@ export interface ThreadActionMenuState {
   readonly canTurnIntoProject?: boolean;
   /** Only for the open thread's menu: elsewhere these shortcuts would act on another thread. */
   readonly shortcutLabel?: (command: KeybindingCommand) => string | null;
+  /** Null when the thread's server can't hold tags. */
+  readonly tags?: ThreadTagMenuState | null; // fork: thread tags, see FORK.md.
 }
 
 /**
@@ -197,6 +216,30 @@ export function isThreadTriageAction(action: string): boolean {
     action === "unsnooze" ||
     action.startsWith("snooze:")
   );
+}
+
+// fork: thread tags, see FORK.md.
+function threadTagMenuItems(
+  tags: ThreadTagMenuState | null | undefined,
+  resolve: MessageResolver,
+): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
+  if (!tags) return [];
+  return [
+    {
+      id: "tags",
+      label: resolve(msg("Tags")),
+      icon: "tag",
+      disabled: !tags.canEdit,
+      children: [
+        ...tags.all.map((tag) => ({
+          id: `tag:${tag}` as const,
+          label: tag,
+          checked: hasAnyThreadTag(tags.selected, [tag]),
+        })),
+        { id: "tag-new", label: resolve(msg("New tag…")), separatorBefore: tags.all.length > 0 },
+      ],
+    },
+  ];
 }
 
 /** Lists the groups to join. With none to join, the entry opens the dialog for a new group. */
@@ -480,6 +523,8 @@ export function buildSidebarThreadMenuItems(
             },
           ]
         : []),
+      // fork: thread tags, see FORK.md. This menu shows no icons.
+      ...threadTagMenuItems(state.tags, resolve).map(({ icon: _icon, ...item }) => item),
       ...submenuOrSingle(
         {
           id: "organize",
@@ -601,6 +646,7 @@ export function buildThreadActionMenuItems(
     ...(state.grouped !== undefined
       ? buildGroupMenuItems({ grouped: state.grouped, groups: state.groups ?? [] }, resolve)
       : []),
+    ...threadTagMenuItems(state.tags, resolve), // fork: thread tags, see FORK.md.
     {
       id: "rename",
       label: resolve(msg("Rename thread")),
