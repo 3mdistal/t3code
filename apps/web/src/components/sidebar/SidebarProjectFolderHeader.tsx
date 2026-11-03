@@ -36,11 +36,12 @@ export function sidebarFolderRowId(projectKey: string) {
 
 /**
  * A project folder in the boring sidebar. It reads like a shelf header: a trailing
- * count and chevron, with the count only while closed and a status dot whenever hidden
- * threads need you.
+ * count and chevron, with a status dot whenever hidden threads need you. The fork shows the
+ * count open or closed; see FORK.md.
  */
 export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHeader(props: {
   group: SidebarProjectSnapshot;
+  threadCount: number; // fork: sidebar look, see FORK.md.
   collapsed: boolean;
   hiddenThreads: readonly EnvironmentThreadShell[];
   onToggle: (group: SidebarProjectSnapshot) => void;
@@ -70,11 +71,13 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
         })),
       )
     : null;
-  const hasCount = collapsed && hiddenThreads.length > 0;
+  // fork: sidebar look, see FORK.md. Open or closed, like a shelf header.
+  const hasCount = props.threadCount > 0;
   return (
     <li
       data-testid="sidebar-project-folder"
-      className="group/project-folder relative mt-2 list-none first:mt-0"
+      // fork: sidebar look, see FORK.md. Room above, and a quieter name, so it reads as a heading.
+      className="group/project-folder relative mt-3 list-none first:mt-0"
     >
       <button
         type="button"
@@ -96,7 +99,7 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
           fallbackProjects={groupIconFallbacks(group.memberProjects, group)}
           className="size-4 shrink-0"
         />
-        <span className="min-w-0 flex-1 truncate text-sm font-medium text-sidebar-foreground/90">
+        <span className="min-w-0 flex-1 truncate text-sm font-medium text-sidebar-foreground/70">
           {group.displayName}
         </span>
         {dot ? (
@@ -114,7 +117,7 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
         >
           {hasCount ? (
             <span className="text-xs tabular-nums text-sidebar-muted-foreground group-hover/project-folder:invisible group-has-[[data-sidebar-action-for]:focus]/project-folder:invisible pointer-coarse:invisible">
-              {hiddenThreads.length}
+              {props.threadCount /* fork: sidebar look, see FORK.md. */}
             </span>
           ) : null}
         </span>
