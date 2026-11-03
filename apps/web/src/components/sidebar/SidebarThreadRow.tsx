@@ -340,6 +340,7 @@ function SidebarThreadTooltip({
   branchMismatch,
   terminalStatus,
   terminalProcessCount,
+  status,
 }: {
   thread: SidebarThreadSummary;
   project: ProjectFaviconProject | null;
@@ -358,6 +359,15 @@ function SidebarThreadTooltip({
   } | null;
   terminalStatus: TerminalStatusIndicator | null;
   terminalProcessCount: number;
+  // fork: sidebar look, see FORK.md. Set when the row shows only the status icon.
+  status?:
+    | {
+        label: string;
+        icon: keyof typeof TOP_STATUS_ICONS;
+        className: string;
+      }
+    | null
+    | undefined;
 }) {
   const driverKind = providerEntry?.driverKind ?? null;
   const worktreePath = thread.worktreePath?.trim();
@@ -383,6 +393,13 @@ function SidebarThreadTooltip({
           ) : null
         }
       >
+        {/* fork: sidebar look, see FORK.md. */}
+        {status ? (
+          <div className={cn("flex min-w-0 items-center gap-2", status.className)}>
+            <TopStatusIcon icon={status.icon} className="size-3" />
+            <div className="min-w-0 truncate">{status.label}</div>
+          </div>
+        ) : null}
         {projectDisplayName ? (
           <div className="flex min-w-0 items-center gap-2">
             {project ? (
@@ -900,6 +917,8 @@ type SidebarThreadRowProps = {
   layout: SidebarRowLayout;
   // fork: sidebar filter and sort, see FORK.md. Tag and status folders hold several projects.
   showProjectInFolder?: boolean | undefined;
+  // fork: sidebar look, see FORK.md. The folder's heading already says this row's status.
+  statusInFolderHeading?: boolean | undefined;
   navigationParent?: string | undefined;
   /** Read by the list motion, which fades a row that moves into or out of Working. */
   section?: SidebarSection | undefined;
@@ -1181,6 +1200,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       branchMismatch={branchMismatch}
       terminalStatus={terminalStatus}
       terminalProcessCount={terminalProcessCount}
+      status={variant === "folder" ? topStatus : null} // fork: sidebar look, see FORK.md.
     />
   );
 
@@ -1674,7 +1694,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         // fork: a thread's tags ride with its machine, see FORK.md.
         const tagChips =
           threadTags.length > 0 ? (
-            <ThreadTagChips tags={threadTags} max={2} className="max-w-1/2" />
+            <ThreadTagChips
+              tags={threadTags}
+              max={2}
+              dots={variant === "folder-multiline"}
+              className="max-w-1/2"
+            />
           ) : null;
         if (props.environmentLabel === null) return tagChips; // fork: see FORK.md.
         return token.form === "compact" ? (
@@ -1780,6 +1805,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   // and so does the top line, where hover controls narrow the title and would make it rewrap.
   const titleGrows = titleWraps && titleLine !== "top" && props.layout.keepLines.length === 0;
   const inFolderVariant = variant !== "card" && variant !== "slim";
+  const titleAlone = variant === "folder-multiline"; // fork: sidebar look, see FORK.md.
   // Folder and outline rows sit under a heading and draw the title themselves: the title's line
   // keeps its other items, and every other line joins one line under it.
   // An outline row ends the line under its title with its pull request and provider icon.
@@ -1835,13 +1861,24 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       ? {
           lines: {
             top: [],
-            middle: withoutFolderItems(props.layout[titleLine]),
-            bottom: underTitleLine,
+            // fork: sidebar look, see FORK.md. A two-line row gives the title line one to itself,
+            // and the title line's items end line two, before the status and age.
+            middle: titleAlone ? [] : withoutFolderItems(props.layout[titleLine]),
+            bottom: titleAlone
+              ? withoutStraySpacers([
+                  ...underTitleLine,
+                  ...withoutFolderItems(props.layout[titleLine]),
+                ])
+              : underTitleLine,
           },
           titleLine: "middle",
           // The merged line keeps whenever any of the card's lines is kept. Outline rows always keep
           // it, so the provider icon stays under the title.
-          keepLines: props.layout.keepLines.length > 0 || variant === "outline" ? ["bottom"] : [],
+          // fork: sidebar look, see FORK.md. Line two holds the status, so it always keeps.
+          keepLines:
+            titleAlone || props.layout.keepLines.length > 0 || variant === "outline"
+              ? ["bottom"]
+              : [],
           hasContent: (token) => nodeFor(token) !== null,
         }
       : {
@@ -1863,21 +1900,51 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const topTokens = tokensFor("top").filter((token) => token !== slotTime);
   // The pin sits after a leading project icon, where it sat before the line could be arranged.
   const leadingTopTokens = topTokens[0]?.id === "projectIcon" ? 1 : 0;
-  const metaLine = bottomFolds ? null : (
-    <div
-      className={cn(
-        // A kept line holds its height with nothing on it.
-        "mt-0.5 flex min-h-4 min-w-0 items-center gap-1.5 overflow-x-clip text-secondary-label text-xs",
-        // Clipped across only: the line can be shorter than the badge's reach below the icon.
-        LINE_BADGE_ROOM_CLASS_NAME,
-        titleLine === "bottom" &&
-          !inFolderVariant &&
-          (titleWraps ? (titleGrows ? "min-h-5 items-start" : "h-10 items-start") : "h-5"),
-      )}
-    >
-      {renderLine("bottom", tokensFor("bottom"))}
-    </div>
-  );
+  // fork: sidebar look, see FORK.md. A two-line folder row's line two holds its status and age.
+  const metaLine =
+    bottomFolds && !titleAlone ? null : (
+      <div
+        className={cn(
+          // A kept line holds its height with nothing on it.
+          "mt-0.5 flex min-h-4 min-w-0 items-center gap-1.5 overflow-x-clip text-secondary-label text-xs",
+          // fork: sidebar look, see FORK.md. Starts under the title, past the favicon.
+          titleAlone && props.showProjectInFolder && "ms-6.5",
+          // Clipped across only: the line can be shorter than the badge's reach below the icon.
+          LINE_BADGE_ROOM_CLASS_NAME,
+          titleLine === "bottom" &&
+            !inFolderVariant &&
+            (titleWraps ? (titleGrows ? "min-h-5 items-start" : "h-10 items-start") : "h-5"),
+        )}
+      >
+        {renderLine("bottom", tokensFor("bottom"))}
+        {/* fork: sidebar look, see FORK.md. Line two ends with the status and age. */}
+        {titleAlone ? (
+          <span className="inline-flex shrink-0 items-center gap-1 tabular-nums">
+            {topStatus && !isWokeStatus && !props.statusInFolderHeading ? (
+              <span
+                className={cn("inline-flex items-center gap-1 font-medium", topStatus.className)}
+              >
+                <TopStatusIcon icon={topStatus.icon} className="size-4" />
+                {topStatus.label}
+              </span>
+            ) : null}
+            {status === "preparing" || status === "working" ? (
+              <WorkingDuration
+                environmentId={thread.environmentId}
+                startedAt={resolveWorkingStartedAt(thread)}
+              />
+            ) : status === "waiting" ? (
+              <WorkingDuration
+                environmentId={thread.environmentId}
+                startedAt={thread.latestRun?.completedAt ?? null}
+              />
+            ) : (
+              <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
+            )}
+          </span>
+        ) : null}
+      </div>
+    );
   const titleLineItems = renderLine("middle", tokensFor("middle"));
   // Matches the rendered height so content-visibility reserves the right space before a row paints.
   // A growing title is hinted at one line: a card that has not painted yet can be one line short.
@@ -1986,7 +2053,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   ? "flex flex-col justify-center px-2.5 py-1.5"
                   : "flex h-9 items-center gap-2.5 px-2.5",
                 // Lines titles up with the folder name, past its chevron and icon.
-                outline ? "ps-3" : inFolder && "ps-9",
+                // fork: sidebar look, see FORK.md. A row with a favicon has it in that space.
+                outline ? "ps-3" : inFolder && !props.showProjectInFolder && "ps-9",
               )}
               onClick={handleClick}
               onPointerEnter={intentPrefetch.onPointerEnter}
@@ -2001,11 +2069,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           {/* `contents` keeps one-line rows a single flex row. */}
           <div className={multiline ? "flex h-6 min-w-0 items-center gap-2.5" : "contents"}>
             {/* fork: sidebar filter and sort, see FORK.md. */}
-            {inFolder && !props.showProjectInFolder ? null : (
+            {outline || (inFolder && !props.showProjectInFolder) ? null : (
               <span
                 className={cn(
                   "flex shrink-0 items-center transition-opacity",
-                  (!props.isActive || variantAction === "unsettle") &&
+                  // fork: sidebar look, see FORK.md. In a folder it is the row's only project cue.
+                  !inFolder &&
+                    (!props.isActive || variantAction === "unsettle") &&
                     DIMMED_PROJECT_ICON_CLASS_NAME,
                 )}
               >
@@ -2046,7 +2116,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               <span
                 className={cn(
                   "relative ml-auto flex h-6 shrink-0 items-center justify-end",
-                  !outline && "min-w-8",
+                  // fork: sidebar look, see FORK.md. These rows leave the title the room until
+                  // hovering brings the action.
+                  !outline &&
+                    (multiline
+                      ? "group-any-hover/sidebar-row:min-w-8"
+                      : "min-w-4 group-any-hover/sidebar-row:min-w-8"),
                   props.sweepAction !== null && "hidden",
                   jumpHintLabel && JUMP_HINT_SLOT_CLASS_NAME,
                 )}
@@ -2074,17 +2149,23 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       <AlarmClockIcon aria-hidden className="size-3" />
                       <SnoozeWakeLabel snoozedUntil={props.snoozedUntil} />
                     </span>
-                  ) : (inFolder || isWokeStatus) && topStatus ? (
+                  ) : titleAlone ? null : (inFolder || isWokeStatus) && // fork: sidebar look, see FORK.md.
+                    topStatus &&
+                    !props.statusInFolderHeading ? (
                     // Folder rows have no status line, so the status takes the time slot.
                     // Outline rows keep the room for the title and show the icon alone.
+                    // fork: sidebar look, see FORK.md. Folder rows show the icon alone, too.
                     <span
                       className={cn(
                         "inline-flex items-center gap-1 text-xs font-medium",
                         topStatus.className,
                       )}
                     >
-                      <TopStatusIcon icon={topStatus.icon} />
-                      {outline ? null : topStatus.label}
+                      <TopStatusIcon
+                        icon={topStatus.icon}
+                        {...(inFolder ? { className: outline ? "size-3" : "size-4" } : {})}
+                      />
+                      {outline || inFolder ? null : topStatus.label}
                     </span>
                   ) : outline ? null : (
                     <span className="text-xs">
