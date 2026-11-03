@@ -693,6 +693,8 @@ type SidebarThreadRowProps = {
   /** Outline rows: the open thread is in this group. */
   activeGroup?: boolean | undefined;
   layout: SidebarRowLayout;
+  // fork: sidebar filter and sort, see FORK.md. Tag and status folders hold several projects.
+  showProjectInFolder?: boolean | undefined;
   navigationParent?: string | undefined;
   /** Read by the list motion, which fades a row that moves into or out of Working. */
   section?: SidebarSection | undefined;
@@ -1661,6 +1663,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 <T>Regenerating title</T>
               </span>
             ) : null}
+            {pinIndicator /* fork: row icon slots, see FORK.md. */}
           </>
         );
     }
@@ -1870,7 +1873,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         >
           {/* `contents` keeps one-line rows a single flex row. */}
           <div className={multiline ? "flex h-6 min-w-0 items-center gap-2.5" : "contents"}>
-            {inFolder ? null : (
+            {/* fork: sidebar filter and sort, see FORK.md. */}
+            {inFolder && !props.showProjectInFolder ? null : (
               <span
                 className={cn(
                   "flex shrink-0 items-center transition-opacity",
@@ -2150,9 +2154,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             >
               {draftIndicator}
               {renderLine("top", topTokens.slice(0, leadingTopTokens))}
-              {/* Left of the status slot, the pin would slide when hover swaps the
-                  label for the wider row controls. */}
-              {pinIndicator}
+              {/* fork: row icon slots, see FORK.md. The pin sits on the title line. */}
               {hostPressureIcon}
               {renderLine("top", topTokens.slice(leadingTopTokens))}
             </div>

@@ -13,6 +13,31 @@ import {
 import { discardComposerDraft } from "../lib/discardComposerDraft";
 import { requestCustomSnooze } from "./customSnoozeDialogStore";
 import { readThreadTagMenu, useThreadTagMenuActions } from "./sidebar/threadTags"; // fork: thread tags, see FORK.md.
+// fork: sidebar filter and sort, see FORK.md.
+import { useThreadTagsByEnvironment } from "./sidebar/threadTags";
+import { SidebarFilterMenu } from "./sidebar/SidebarFilterMenu";
+import { SidebarSortMenu } from "./sidebar/SidebarSortMenu";
+import { SidebarViewFolderHeader } from "./sidebar/SidebarViewFolderHeader";
+import {
+  clearSidebarViewFilters,
+  countSidebarFilterFacets,
+  countSidebarViewFilters,
+  DEFAULT_SIDEBAR_VIEW,
+  groupSidebarThreadsByStatus,
+  groupSidebarThreadsByTag,
+  hasOpenPullRequest,
+  hasSidebarViewFilters,
+  isSidebarViewUnread,
+  matchesSidebarViewFilters,
+  needsMeRank,
+  NO_TAGS,
+  orderSidebarFoldersByThreads,
+  type SidebarFolderView,
+  type SidebarViewGroup,
+  sidebarViewStatusOf,
+  sortSidebarViewThreads,
+  useSidebarView,
+} from "./sidebar/sidebarView";
 import { useAtomValue } from "@effect/atom-react";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
@@ -42,6 +67,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-inbox";
 import {
   deriveThreadListShelves,
+  filterVisibleThreadListThreads,
   partitionThreadList,
   PROJECT_FOLDER_PREVIEW_COUNT,
   resolveOlderSettledScopes,
@@ -489,6 +515,7 @@ function useSidebarThreads(input: {
   readonly folderGroups: readonly SidebarProjectSnapshot[] | null;
   // Keeps folders with no active threads, so a project the user filtered to or pinned can start one.
   readonly keepEmptyFolders: (group: SidebarProjectSnapshot) => boolean;
+  readonly view: SidebarFolderView; // fork: sidebar filter and sort, see FORK.md.
 }) {
   const {
     projectScopeKey,
@@ -502,6 +529,7 @@ function useSidebarThreads(input: {
     departingThreadKey,
     folderGroups,
     keepEmptyFolders: keepEmpty,
+    view, // fork: sidebar filter and sort, see FORK.md.
   } = input;
   const shelfRouteThreadKey = routeRowThreadKey === departingThreadKey ? null : routeRowThreadKey;
   // Folders already separate the work, so boring mode has no Working shelf.
@@ -557,8 +585,12 @@ function useSidebarThreads(input: {
     clockKey: `${nowMinute}:${snoozeWakeClock}:${inboxReturnsVersion}`,
   });
 
-  const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
-    partition;
+  const { pinnedThreads, workingThreads, snoozedThreads, settledThreads } = partition;
+  // fork: sidebar filter and sort, see FORK.md. Folders follow the sort picked in the sidebar.
+  const activeThreads =
+    folderGroups === null
+      ? partition.activeThreads
+      : sortSidebarViewThreads(partition.activeThreads, view.sort, view.needsMeRankOf);
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
   const olderSettledShelf = useOlderSettledShelf({
     scopes: resolveOlderSettledScopes({
@@ -589,33 +621,82 @@ function useSidebarThreads(input: {
     visibleSnoozedThreads,
     visibleWorkingThreads,
   } = shelves;
-  const projectFolders =
+  // fork: sidebar filter and sort, see FORK.md. Tag, status and no grouping replace project folders.
+  const viewFolder = (viewGroup: SidebarViewGroup<EnvironmentThreadShell>): SidebarFolder => {
+    const collapsed = view.collapsedGroups.includes(viewGroup.key);
+    return {
+      key: viewGroup.key,
+      group: null,
+      viewGroup,
+      collapsed,
+      canShowLess: false,
+      threads: collapsed
+        ? routeThreadOnly(viewGroup.threads, routeRowThreadKey)
+        : viewGroup.threads,
+      hiddenThreads: collapsed
+        ? viewGroup.threads.filter((thread) => threadShellKey(thread) !== routeRowThreadKey)
+        : EMPTY_THREADS,
+    };
+  };
+  const activeOrder = new Map(activeThreads.map((thread, index) => [thread, index] as const));
+  const projectFolders: SidebarFolder[] | null =
     folderGroups === null
       ? null
-      : groupSidebarThreadsByProject(folderGroups, activeThreads, keepEmpty).map((folder) => {
-          const collapsed = !resolveProjectExpanded(
-            projectExpandedById,
-            sidebarFolderExpansionKeys(folder.group),
-          );
-          const showAll = !collapsed && showAllFolderKeys.has(folder.group.projectKey);
-          // A closed folder previews nothing; either way the open thread stays listed.
-          const previewCount = collapsed ? 0 : PROJECT_FOLDER_PREVIEW_COUNT;
-          const tail = folder.threads.slice(previewCount);
-          const hidden = tail.filter((thread) => threadShellKey(thread) !== routeRowThreadKey);
-          const listsAll = showAll || hidden.length === 0;
-          return {
-            group: folder.group,
-            collapsed,
-            threads: listsAll
-              ? folder.threads
-              : [
-                  ...folder.threads.slice(0, previewCount),
-                  ...routeThreadOnly(tail, routeRowThreadKey),
-                ],
-            hiddenThreads: listsAll ? EMPTY_THREADS : hidden,
-            canShowLess: showAll && hidden.length > 0,
-          };
-        });
+      : view.groupBy === "none"
+        ? activeThreads.length === 0
+          ? []
+          : [
+              {
+                key: "all",
+                group: null,
+                viewGroup: null,
+                collapsed: false,
+                threads: activeThreads,
+                hiddenThreads: EMPTY_THREADS,
+                canShowLess: false,
+              },
+            ]
+        : view.groupBy === "tag"
+          ? groupSidebarThreadsByTag(activeThreads, view.tagsOf, view.pickedTags, messages).map(
+              viewFolder,
+            )
+          : view.groupBy === "status"
+            ? groupSidebarThreadsByStatus(activeThreads, sidebarViewStatusOf).map(viewFolder)
+            : (view.keepProjectOrder
+                ? groupSidebarThreadsByProject(folderGroups, activeThreads, keepEmpty)
+                : orderSidebarFoldersByThreads(
+                    groupSidebarThreadsByProject(folderGroups, activeThreads, keepEmpty),
+                    activeOrder,
+                    (folder) => (folder.group.archived ? 2 : folder.group.pinned ? 0 : 1),
+                  )
+              ).map((folder) => {
+                const collapsed = !resolveProjectExpanded(
+                  projectExpandedById,
+                  sidebarFolderExpansionKeys(folder.group),
+                );
+                const showAll = !collapsed && showAllFolderKeys.has(folder.group.projectKey);
+                // A closed folder previews nothing; either way the open thread stays listed.
+                const previewCount = collapsed ? 0 : PROJECT_FOLDER_PREVIEW_COUNT;
+                const tail = folder.threads.slice(previewCount);
+                const hidden = tail.filter(
+                  (thread) => threadShellKey(thread) !== routeRowThreadKey,
+                );
+                const listsAll = showAll || hidden.length === 0;
+                return {
+                  key: folder.group.projectKey, // fork: sidebar filter and sort, see FORK.md.
+                  viewGroup: null, // fork: sidebar filter and sort, see FORK.md.
+                  group: folder.group,
+                  collapsed,
+                  threads: listsAll
+                    ? folder.threads
+                    : [
+                        ...folder.threads.slice(0, previewCount),
+                        ...routeThreadOnly(tail, routeRowThreadKey),
+                      ],
+                  hiddenThreads: listsAll ? EMPTY_THREADS : hidden,
+                  canShowLess: showAll && hidden.length > 0,
+                };
+              });
   const orderedThreads = [
     ...pinnedThreads,
     ...(projectFolders === null
@@ -637,6 +718,7 @@ function useSidebarThreads(input: {
   }
   return {
     ...partition,
+    activeThreads, // fork: sidebar filter and sort, see FORK.md.
     threads,
     searchableThreads: [
       ...pinnedThreads,
@@ -695,6 +777,17 @@ function useSidebarThreads(input: {
       ].map(([thread, key]) => [threadShellKey(thread), key] as const),
     ]),
   };
+}
+
+// fork: sidebar filter and sort, see FORK.md. A folder without a header lists threads ungrouped.
+interface SidebarFolder {
+  readonly key: string;
+  readonly group: SidebarProjectSnapshot | null;
+  readonly viewGroup: SidebarViewGroup<EnvironmentThreadShell> | null;
+  readonly collapsed: boolean;
+  readonly threads: readonly EnvironmentThreadShell[];
+  readonly hiddenThreads: readonly EnvironmentThreadShell[];
+  readonly canShowLess: boolean;
 }
 
 function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
@@ -1062,6 +1155,23 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const boringSidebarEnabled = useClientSettings((settings) => settings.boringSidebarEnabled);
   const folderRowsMultiline = useClientSettings((settings) => settings.boringSidebarMultilineRows);
   const storedRowLayout = useClientSettings((settings) => settings.sidebarRowLayout);
+  // fork: sidebar filter and sort, see FORK.md. Only the boring sidebar has the buttons, so
+  // turning it off leaves the stock sidebar.
+  const [storedSidebarView, setSidebarView] = useSidebarView();
+  const sidebarView = boringSidebarEnabled ? storedSidebarView : DEFAULT_SIDEBAR_VIEW;
+  const threadTagsByEnvironment = useThreadTagsByEnvironment();
+  const localLastVisitedAtById = useUiStateStore((store) => store.threadLastVisitedAtById);
+  const projectSortOrder = useClientSettings((settings) => settings.sidebarProjectSortOrder);
+  const threadTagsOf = (thread: Pick<SidebarThreadSummary, "environmentId" | "id">) =>
+    threadTagsByEnvironment.get(thread.environmentId)?.[thread.id] ?? NO_TAGS;
+  const toggleViewFolder = useStableCallback((key: string) =>
+    setSidebarView((current) => ({
+      ...current,
+      collapsedGroups: current.collapsedGroups.includes(key)
+        ? current.collapsedGroups.filter((candidate) => candidate !== key)
+        : [...current.collapsedGroups, key],
+    })),
+  );
   const newThreadContext = useHandleNewThread();
   // Row callbacks capture only the handler; the rest of the context changes with the route.
   const { handleNewThread } = newThreadContext;
@@ -1353,6 +1463,25 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     },
   );
 
+  // fork: sidebar filter and sort, see FORK.md.
+  const sidebarFilterFacets = countSidebarFilterFacets(
+    boringSidebarEnabled ? filterVisibleThreadListThreads(threads, { delegatedUnderParent }) : [],
+    threadTagsOf,
+  );
+  const sidebarViewFiltering = hasSidebarViewFilters(sidebarView);
+  const sidebarViewThreads = sidebarViewFiltering
+    ? listedThreads.filter(
+        (thread) =>
+          // The open thread stays listed, so a filter never hides where the user is.
+          threadShellKey(thread) === routeRowThreadKey ||
+          matchesSidebarViewFilters(sidebarView, {
+            tags: threadTagsOf(thread),
+            status: sidebarViewStatusOf(thread),
+            pinned: thread.pinnedAt != null,
+            openPullRequest: hasOpenPullRequest(thread),
+          }),
+      )
+    : listedThreads;
   const {
     pinnedThreads,
     draggableThreadKeys,
@@ -1394,7 +1523,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     serverConfigs,
     connectedEnvironmentIds,
     optimisticDrop,
-    threads: listedThreads,
+    threads: sidebarViewThreads, // fork: sidebar filter and sort, see FORK.md.
     delegatedUnderParent,
     routeRowThreadKey,
     departingThreadKey,
@@ -1405,7 +1534,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         : scopedProjectGroups
       : null,
     keepEmptyFolders: (group) =>
-      scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
+      !sidebarViewFiltering && // fork: sidebar filter and sort, see FORK.md.
+      (scopedProjectGroups.length > 0 || (group.pinned && !group.archived)),
+    // fork: sidebar filter and sort, see FORK.md.
+    view: {
+      sort: sidebarView.sort,
+      groupBy: sidebarView.groupBy,
+      collapsedGroups: sidebarView.collapsedGroups,
+      pickedTags: sidebarView.tags,
+      keepProjectOrder: projectSortOrder === "manual",
+      tagsOf: threadTagsOf,
+      needsMeRankOf: (thread) =>
+        needsMeRank(
+          sidebarViewStatusOf(thread),
+          isSidebarViewUnread(thread, localLastVisitedAtById[threadShellKey(thread)]),
+        ),
+    },
   });
 
   const setThreadGroups = useSetThreadGroups();
@@ -2389,7 +2533,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     projectFolders
       ?.map(
         (folder) =>
-          `${folder.group.projectKey}:${folder.canShowLess}:${folder.threads.map(threadShellKey).join(",")}`,
+          // fork: sidebar filter and sort, see FORK.md.
+          `${folder.key}:${folder.canShowLess}:${folder.threads.map(threadShellKey).join(",")}`,
       )
       .join("\n") ?? "",
     draftIds.join("\n"),
@@ -3529,19 +3674,67 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             <SidebarThreadHeader
               hasProjects={projectGroups.length > 0}
               projectScope={
-                <SidebarProjectScopeMenu
-                  scopeGroups={scopeGroups}
-                  scopedProjectGroups={scopedProjectGroups}
-                  projectScopeKeys={projectScopeKeys}
-                  showProjectEnvironments={showProjectEnvironments}
-                  primaryEnvironmentId={primaryEnvironmentId}
-                  environmentMachineById={environmentMachineById}
-                  keybindings={keybindings}
-                  onSetProjectScopeKeys={setProjectScopeKeys}
-                  onToggleProjectScopeKey={toggleProjectScopeKey}
-                  onOpenProjectSettings={openProjectSettings}
-                  onOpenAddProject={openAddProjectCommandPalette}
-                />
+                // fork: sidebar filter and sort, see FORK.md. The boring sidebar swaps the
+                // project picker for Sort and Filter; the classic sidebar keeps it.
+                boringSidebarEnabled ? (
+                  <>
+                    <SidebarSortMenu
+                      view={sidebarView}
+                      onViewChange={setSidebarView}
+                      folderOrderNote={
+                        projectSortOrder === "manual"
+                          ? "Project folders keep your manual project order."
+                          : null
+                      }
+                    />
+                    <SidebarFilterMenu
+                      view={sidebarView}
+                      onViewChange={setSidebarView}
+                      projects={scopeGroups.map((project) => ({
+                        key: project.projectKey,
+                        label: project.displayName,
+                        project,
+                        count: project.memberProjectRefs.reduce(
+                          (sum, ref) =>
+                            sum +
+                            (sidebarFilterFacets.projects.get(
+                              `${ref.environmentId}:${ref.projectId}`,
+                            ) ?? 0),
+                          0,
+                        ),
+                      }))}
+                      projectKeys={projectScopeKeys}
+                      onProjectKeysChange={setProjectScopeKeys}
+                      onProjectSettings={(key, event) => {
+                        const project = scopeGroups.find((group) => group.projectKey === key);
+                        if (!project) return;
+                        event.preventDefault();
+                        openProjectSettings(project);
+                      }}
+                      tags={sidebarFilterFacets.tags}
+                      statuses={sidebarFilterFacets.statuses}
+                      filterCount={countSidebarViewFilters(sidebarView, projectScopeKeys.length)}
+                      onClear={() => {
+                        setProjectScopeKeys([]);
+                        setSidebarView(clearSidebarViewFilters);
+                      }}
+                    />
+                  </>
+                ) : (
+                  <SidebarProjectScopeMenu
+                    scopeGroups={scopeGroups}
+                    scopedProjectGroups={scopedProjectGroups}
+                    projectScopeKeys={projectScopeKeys}
+                    showProjectEnvironments={showProjectEnvironments}
+                    primaryEnvironmentId={primaryEnvironmentId}
+                    environmentMachineById={environmentMachineById}
+                    keybindings={keybindings}
+                    onSetProjectScopeKeys={setProjectScopeKeys}
+                    onToggleProjectScopeKey={toggleProjectScopeKey}
+                    onOpenProjectSettings={openProjectSettings}
+                    onOpenAddProject={openAddProjectCommandPalette}
+                  />
+                )
               }
               onNewThread={handleNewThreadClick}
               newThreadDisabled={projects.length === 0}
@@ -3743,6 +3936,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       section: SidebarSection,
                       // The tree row of the project folder this row sits in.
                       folderRow?: string,
+                      showProjectInFolder = false, // fork: sidebar filter and sort, see FORK.md.
                     ) => {
                       const threadKey = scopedThreadKey(
                         scopeThreadRef(thread.environmentId, thread.id),
@@ -3784,6 +3978,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           activeGroup={outline?.active}
                           layout={rowLayout}
                           section={section}
+                          showProjectInFolder={showProjectInFolder} // fork: sidebar filter and sort, see FORK.md.
                           navigationParent={
                             outline?.id ??
                             folderRow ??
@@ -3981,34 +4176,55 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       }
                       if (projectFolders !== null && item.marker === "active-placeholder") {
                         for (const folder of projectFolders) {
-                          const folderRow = sidebarFolderRowId(folder.group.projectKey);
+                          // fork: sidebar filter and sort, see FORK.md. Ungrouped rows have no folder.
+                          const folderRow =
+                            folder.group === null && folder.viewGroup === null
+                              ? undefined
+                              : sidebarFolderRowId(folder.key);
                           const showMore = !folder.collapsed && folder.hiddenThreads.length > 0;
-                          items.push(
-                            <SidebarProjectFolderHeader
-                              key={`project-folder:${folder.group.projectKey}`}
-                              group={folder.group}
-                              collapsed={folder.collapsed}
-                              hiddenThreads={folder.hiddenThreads}
-                              onToggle={toggleProjectFolder}
-                              onNewThread={startThreadInProjectFolder}
-                              onContextMenu={handleProjectFolderContextMenu}
-                            />,
-                          );
+                          // fork: sidebar filter and sort, see FORK.md. Tag and status folders,
+                          // and ungrouped rows, which have no header.
+                          if (folder.viewGroup !== null) {
+                            items.push(
+                              <SidebarViewFolderHeader
+                                key={`view-folder:${folder.key}`}
+                                group={folder.viewGroup}
+                                collapsed={folder.collapsed}
+                                hiddenThreads={folder.hiddenThreads}
+                                onToggle={toggleViewFolder}
+                              />,
+                            );
+                          } else if (folder.group !== null) {
+                            items.push(
+                              <SidebarProjectFolderHeader
+                                key={`project-folder:${folder.group.projectKey}`}
+                                group={folder.group}
+                                collapsed={folder.collapsed}
+                                hiddenThreads={folder.hiddenThreads}
+                                onToggle={toggleProjectFolder}
+                                onNewThread={startThreadInProjectFolder}
+                                onContextMenu={handleProjectFolderContextMenu}
+                              />,
+                            );
+                          }
                           for (const thread of folder.threads) {
-                            items.push(renderThreadRow(thread, "active", folderRow));
+                            // fork: sidebar filter and sort, see FORK.md.
+                            items.push(
+                              renderThreadRow(thread, "active", folderRow, folder.viewGroup !== null),
+                            );
                           }
                           if (showMore || folder.canShowLess) {
                             items.push(
                               <li
-                                key={`project-folder-more:${folder.group.projectKey}`}
+                                key={`project-folder-more:${folder.key}`} // fork: see FORK.md.
                                 className="list-none"
                               >
                                 <button
                                   type="button"
                                   data-sidebar-row={`${folderRow}:more`}
                                   data-sidebar-parent={folderRow}
-                                  onClick={() =>
-                                    toggleProjectFolderShowAll(folder.group.projectKey)
+                                  onClick={
+                                    () => toggleProjectFolderShowAll(folder.key) // fork: see FORK.md.
                                   }
                                   className={REVEAL_ROW_CLASS_NAME}
                                 >

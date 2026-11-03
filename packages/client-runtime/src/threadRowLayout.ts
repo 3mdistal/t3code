@@ -78,16 +78,9 @@ type DefaultStoredLayout = Readonly<Record<SidebarRowLine, ReadonlyArray<string>
 // it. Running subagents is new; it only shows while a thread runs some.
 const DEFAULT_STORED_LAYOUT: DefaultStoredLayout = {
   top: ["projectIcon", "projectName", "spacer", "time"],
-  middle: ["title"],
-  bottom: [
-    "environment:wide",
-    "spacer",
-    "terminals",
-    "subagents",
-    "pullRequest",
-    "issues",
-    "agents",
-  ],
+  // fork: row icon slots, see FORK.md. The agent icons sit on the title line.
+  middle: ["title", "agents"],
+  bottom: ["environment:wide", "spacer", "terminals", "subagents", "pullRequest", "issues"],
   hidden: ["branch:wide"],
 };
 
