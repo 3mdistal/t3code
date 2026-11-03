@@ -48,16 +48,9 @@ export type DefaultStoredSidebarRowLayout = Readonly<
 // it. Running subagents is new; it only shows while a thread runs some.
 export const DEFAULT_STORED_SIDEBAR_ROW_LAYOUT: DefaultStoredSidebarRowLayout = {
   top: ["projectIcon", "projectName", "spacer", "time"],
-  middle: ["title"],
-  bottom: [
-    "environment:wide",
-    "spacer",
-    "terminals",
-    "subagents",
-    "pullRequest",
-    "issues",
-    "agents",
-  ],
+  // fork: row icon slots, see FORK.md. The agent icons sit on the title line.
+  middle: ["title", "agents"],
+  bottom: ["environment:wide", "spacer", "terminals", "subagents", "pullRequest", "issues"],
   hidden: ["branch:wide"],
 };
 
