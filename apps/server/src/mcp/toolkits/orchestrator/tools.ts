@@ -244,7 +244,8 @@ const CreateThreadsTool = Tool.make("create_threads", {
 
 const ThreadListTool = Tool.make("t3_thread_list", {
   description:
-    "Newest first by project or `allProjects`. Page with `cursor`. `clientRequestId` finds your active launch (a miss may be in flight).",
+    // fork: thread tags, see FORK.md.
+    "Newest first by project or `allProjects`. `tags`: threads with any of them. Page with `cursor`. `clientRequestId` finds your active launch (a miss may be in flight).",
   parameters: OrchestratorMcpThreadListInput,
   success: OrchestratorMcpThreadListResult,
   failure: OrchestratorMcpFailure,

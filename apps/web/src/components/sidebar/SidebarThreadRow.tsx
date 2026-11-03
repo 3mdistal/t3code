@@ -172,6 +172,8 @@ import { ActivityShimmerOverlay } from "../chat/TimelineRowParts";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { useThreadHasUnsentDraft } from "../../composerDraftStore";
 import { useThreadIntentPrefetch } from "./useThreadIntentPrefetch";
+import { ThreadTagChips, ThreadTagsDetail } from "./ThreadTagChips"; // fork: thread tags, see FORK.md.
+import { useThreadTags } from "./threadTags"; // fork: thread tags, see FORK.md.
 
 // The fields thread rows show. Provider status pushes refresh `checkedAt`,
 // status and auth on every provider; leaving those out keeps each
@@ -425,6 +427,8 @@ function SidebarThreadTooltip({
           </div>
         ) : null}
         <SidebarThreadHostPressureLine environmentId={thread.environmentId} threadId={thread.id} />
+        <ThreadTagsDetail environmentId={thread.environmentId} threadId={thread.id} />{" "}
+        {/* fork: thread tags, see FORK.md. */}
         {branchMismatch ? (
           <div className="flex min-w-0 items-start gap-2 text-warning">
             <CircleAlertIcon aria-hidden className="mt-0.5 size-3 shrink-0 stroke-current" />
@@ -1546,6 +1550,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     )
   ) : null;
 
+  const threadTags = useThreadTags(thread.environmentId, thread.id); // fork: thread tags, see FORK.md.
   const hostPressureIcon = (
     <SidebarThreadHostPressureIcon environmentId={thread.environmentId} threadId={thread.id} />
   );
@@ -1663,10 +1668,18 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {props.projectDisplayName}
           </span>
         ) : null;
-      case "environment":
-        if (props.environmentLabel === null) return null;
+      case "environment": {
+        // fork: a thread's tags ride with its machine, see FORK.md.
+        const tagChips =
+          threadTags.length > 0 ? (
+            <ThreadTagChips tags={threadTags} max={2} className="max-w-1/2" />
+          ) : null;
+        if (props.environmentLabel === null) return tagChips; // fork: see FORK.md.
         return token.form === "compact" ? (
-          compactEnvironment
+          <>
+            {compactEnvironment}
+            {tagChips /* fork: see FORK.md. */}
+          </>
         ) : (
           <span
             className={cn(
@@ -1678,8 +1691,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             <span className="min-w-0 truncate" dir={textDirection(props.environmentLabel)}>
               {props.environmentLabel}
             </span>
+            {tagChips /* fork: see FORK.md. */}
           </span>
         );
+      }
       case "branch":
         if (!checkoutThread.branch) return null;
         return token.form === "compact" ? (
@@ -2002,6 +2017,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {outline ? projectFavicon : null}
             {draftIndicator}
             {title}
+            {/* fork: thread tags, see FORK.md. One-line rows have no meta line, so tags show as dots. */}
+            {multiline ? null : <ThreadTagChips tags={threadTags} max={3} dots />}
             {outline ? (
               // The title keeps most of the line: a long machine name truncates first.
               <span className="flex max-w-[40%] min-w-0 items-center gap-1.5">

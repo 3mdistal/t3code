@@ -34,6 +34,10 @@ import {
   type ThreadActionMenuState,
 } from "../components/threadActionMenu.logic";
 import { titleRegenerationToast } from "../components/threadTitleRegenerationToast";
+import {
+  readThreadTagMenu, // fork: thread tags, see FORK.md.
+  useThreadTagMenuActions, // fork: thread tags, see FORK.md.
+} from "../components/sidebar/threadTags";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { copyThreadReference } from "../lib/copyThreadReference";
 import { popOutThread } from "../threadPopoutActions";
@@ -111,6 +115,7 @@ export function useThreadActionMenu(input: {
     reportFailure: false,
   });
   const handleNewThread = useNewThreadHandler();
+  const handleThreadTagAction = useThreadTagMenuActions(); // fork: thread tags, see FORK.md.
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
@@ -179,6 +184,7 @@ export function useThreadActionMenu(input: {
           threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
         canTurnIntoProject: canTurnThreadIntoProject(threadRef),
         ...(shortcutLabel ? { shortcutLabel } : {}),
+        tags: readThreadTagMenu(threadRef), // fork: thread tags, see FORK.md.
       },
       m,
     );
@@ -198,6 +204,7 @@ export function useThreadActionMenu(input: {
         );
         return;
       }
+      if (handleThreadTagAction(threadRef, action)) return; // fork: thread tags, see FORK.md.
       if (action.startsWith("snooze:")) {
         const preset =
           action === "snooze:custom"

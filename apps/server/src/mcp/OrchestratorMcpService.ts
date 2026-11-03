@@ -74,6 +74,8 @@ import {
   resolveProjectProviderInstanceEnabled,
   liveQuestionRequestIds,
   SECRET_REQUEST_UNSAVED_NOTE,
+  hasAnyThreadTag, // fork: thread tags, see FORK.md.
+  type ThreadTagSettings, // fork: thread tags, see FORK.md.
 } from "@t3tools/contracts";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
@@ -4040,6 +4042,12 @@ const make = Effect.gen(function* () {
                 Effect.provideService(Digest.Digest, digest),
               ),
             );
+      // fork: thread tags, see FORK.md. Unreadable settings list threads untagged.
+      const threadTags = yield* serverSettings.getSettings.pipe(
+        Effect.map((settings) => settings.threadTags),
+        Effect.orElseSucceed(() => ({}) as ThreadTagSettings),
+      );
+      const wantedTags = input.tags === undefined || input.tags.length === 0 ? null : input.tags;
       const projectThreads = yield* threadManagement
         .listProjectThreads({
           threadId,
@@ -4068,6 +4076,10 @@ const make = Effect.gen(function* () {
           (thread) =>
             input.snoozed !== true ||
             (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs),
+        )
+        .filter(
+          // fork: thread tags, see FORK.md.
+          (thread) => wantedTags === null || hasAnyThreadTag(threadTags[thread.id], wantedTags),
         );
       // Shells are the costly part, so build them only for the threads the page needs.
       const shellsOf = (threads: ReadonlyArray<{ readonly id: ThreadId }>) =>
@@ -4104,7 +4116,11 @@ const make = Effect.gen(function* () {
         counted = page;
       }
       const currentThreadId = parent?.thread.id ?? null;
-      const rows = page.map((shell) => listItemFromShell(scope, shell, nowMs));
+      // fork: thread tags, see FORK.md.
+      const rows = page.map((shell) => {
+        const tags = threadTags[shell.id];
+        return { ...listItemFromShell(scope, shell, nowMs), ...(tags ? { tags } : {}) };
+      });
       const kept = threadListRowsWithinBudget({ projectId, currentThreadId, total }, rows);
       // A page cut short for size resumes at the first thread left out.
       const leftOut = page.at(kept);

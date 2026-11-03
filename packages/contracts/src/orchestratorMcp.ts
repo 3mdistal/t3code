@@ -37,6 +37,7 @@ import {
 import { secretRequestPageUrl } from "./secretRequest.ts";
 import { hasOnlyPairedSurrogates } from "./threadMetadataMcp.ts";
 import { LastThreadTitleRegeneration, ThreadTitleRegeneration } from "./threadTitle.ts";
+import { THREAD_TAGS_PER_THREAD, ThreadTag } from "./threadTags.ts"; // fork: thread tags, see FORK.md.
 import {
   ThreadGroup,
   OrchestrationV2Actor,
@@ -423,6 +424,8 @@ export const OrchestratorMcpThreadListInput = Schema.Struct({
   titleContains: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
   settled: Schema.optional(Schema.Boolean),
   snoozed: Schema.optional(Schema.Boolean),
+  // fork: thread tags, see FORK.md. Threads with any of these tags.
+  tags: Schema.optional(Schema.Array(ThreadTag).check(Schema.isMaxLength(THREAD_TAGS_PER_THREAD))),
   includeSubagents: Schema.optional(Schema.Boolean),
   cursor: Schema.optional(NonNegativeInt),
   limit: Schema.optional(clampedPositiveInt(100)),
@@ -484,6 +487,7 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
   pendingBackgroundTasks: Schema.optional(Schema.Array(OrchestratorMcpThreadBackgroundTask)),
   /** A question or approval waits on an answer. Absent from linked environments that predate it. */
   waitingForInput: Schema.optional(Schema.Boolean),
+  tags: Schema.optional(Schema.Array(Schema.String)), // fork: thread tags, see FORK.md.
   parentThreadId: Schema.NullOr(ThreadId),
   relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent"])),
   readOnly: OrchestratorMcpThreadReadOnly,
