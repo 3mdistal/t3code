@@ -84,6 +84,7 @@ const layerThreadToolkit = McpHttpServer.layerThreadToolkit.pipe(
   Layer.provide(
     Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
   ),
+  Layer.provide(ServerSettings.layerTest()), // fork: thread tags, see FORK.md.
 );
 
 const threadId = ThreadId.make("mcp-core-thread");
