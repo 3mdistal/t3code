@@ -873,6 +873,8 @@ export interface ProviderAdapterSessionRuntime {
     accept?: (event: ProviderAdapterEvent) => boolean,
   ) => Effect.Effect<ProviderAdapterEventSubscription>;
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
+  /** fork: lets bounded idle release persist a wake-loss notice before closing the event pump; see FORK.md. */
+  readonly backgroundWakeCancellationNotice?: Effect.Effect<OrchestrationV2TurnItem | null>;
   /** Root-subscription probe; replacement checks opt in to subagents owned by the live process. */
   readonly hasPendingBackgroundWorkForThread?: (
     providerThread: OrchestrationV2ProviderThread,

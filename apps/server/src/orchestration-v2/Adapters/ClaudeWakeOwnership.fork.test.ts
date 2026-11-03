@@ -47,17 +47,44 @@ it.effect(
       const oldQuery = {};
       const newQuery = {};
       const task = { taskId: "waiter", kind: "command" as const, awaited: true as const };
+      const other = { ...task, taskId: "other" };
       yield* ownership.acquire("native", oldQuery, [task]);
       ownership.clear("native");
-      yield* ownership.acquire("native", newQuery, [task]);
-      ownership.markWaking("native", newQuery);
+      yield* ownership.acquire("native", newQuery, [task, other]);
+      ownership.markWaking("native", newQuery, [task.taskId]);
       yield* TestClock.adjust(CLAUDE_WAKE_OWNERSHIP_TIMEOUT_MS);
       assert.isFalse(yield* Queue.take(deadlines));
       assert.isFalse(yield* Queue.take(deadlines));
-      ownership.consumeWake("native", oldQuery);
+      assert.isTrue(yield* Queue.take(deadlines));
+      ownership.consumeWake("native", newQuery, [other.taskId]);
+      ownership.consumeWake("native", oldQuery, [task.taskId]);
       ownership.consumeObserved("native", newQuery, task.taskId);
       assert.deepEqual(ownership.merge("native", []), [task]);
-      ownership.consumeWake("native", newQuery);
+      ownership.consumeWake("native", newQuery, [task.taskId]);
       assert.isFalse(ownership.has());
     }),
+);
+
+it.effect("moves held wakes and their deadline to a session's adopted native id", () =>
+  Effect.gen(function* () {
+    const deadlines = yield* Queue.unbounded<boolean>();
+    const ownership = makeClaudeWakeOwnership({
+      scope: yield* Effect.scope,
+      onDeadline: (lease) =>
+        Effect.sync(() => ownership.expire(lease)).pipe(
+          Effect.flatMap((expired) => Queue.offer(deadlines, expired)),
+          Effect.asVoid,
+        ),
+    });
+    const query = {};
+    const task = { taskId: "waiter", kind: "command" as const, awaited: true as const };
+    yield* ownership.acquire("origin", query, [task]);
+    ownership.rekey("origin", "adopted");
+    assert.isFalse(ownership.has("origin"));
+    assert.isTrue(ownership.has("adopted"));
+    assert.deepEqual(ownership.merge("adopted", []), [task]);
+    yield* TestClock.adjust(CLAUDE_WAKE_OWNERSHIP_TIMEOUT_MS);
+    assert.isTrue(yield* Queue.take(deadlines));
+    assert.isFalse(ownership.has());
+  }),
 );
