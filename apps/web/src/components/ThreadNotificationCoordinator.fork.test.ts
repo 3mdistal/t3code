@@ -174,6 +174,8 @@ const toasts = () =>
     return { title, type, description };
   });
 const titles = () => toasts().map((toast) => toast.title);
+// Upstream resolves its messages before a toast goes out, so a toast lands a microtask later.
+const flush = () => vi.advanceTimersByTimeAsync(0);
 const answerRead = async (items: WakeNoticeItems | null) => {
   state.read.mock.results.at(-1)!.value.resolve(items);
   await vi.advanceTimersByTimeAsync(0);
@@ -287,6 +289,7 @@ it("detects completion and wake loss in one coalesced shell update", async () =>
   start();
   showThreads(thread({ itemCount: 2, updatedAt: at(5), latestRunCompletedAt: at(5) }));
   expect(state.read).toHaveBeenCalledTimes(1);
+  await flush();
   // A running shell lists no awaited work, so this completion goes out at once, as upstream's do.
   expect(titles()).toEqual(["Thread completed"]);
   await answerRead(wakeNotice(5));
@@ -333,6 +336,29 @@ it.each(["pending", "held"])(
   },
 );
 
+it.each([false, true])(
+  "rechecks a delayed completion read after reconnect (continued: %s)",
+  async (continued) => {
+    showThreads(thread({ pendingBackgroundTasks: [awaitedTask] }));
+    start();
+    const completed = thread({ itemCount: 2, updatedAt: at(5), latestRunCompletedAt: at(5) });
+    showThreads(completed);
+    registry.set(shellAtom, { status: "cached", snapshot: Option.some({ threads: [completed] }) });
+    await vi.advanceTimersByTimeAsync(SETTLE_MS);
+    expect(titles()).toEqual([]);
+    showThreads(continued ? thread(working) : completed);
+    expect(state.read).toHaveBeenCalledTimes(2);
+    state.read.mock.results[0]!.value.resolve(wakeNotice(5));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(titles()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(SETTLE_MS);
+    expect(titles()).toEqual([]);
+    await answerRead([]);
+    await vi.advanceTimersByTimeAsync(SETTLE_MS);
+    expect(titles()).toEqual(continued ? [] : ["Thread completed"]);
+  },
+);
+
 it("does not read for a historical notice on first sight, or while a run streams", () => {
   showThreads(thread({ itemCount: 9 }));
   start();
@@ -341,7 +367,7 @@ it("does not read for a historical notice on first sight, or while a run streams
   expect(state.read).not.toHaveBeenCalled();
 });
 
-it("alerts for each new approval in one run, even in one update", () => {
+it("alerts for each new approval in one run, even in one update", async () => {
   showThreads(thread(working));
   start();
   showThreads(thread({ ...working, pendingRuntimeRequest: pending("first", 1) }));
@@ -349,10 +375,11 @@ it("alerts for each new approval in one run, even in one update", () => {
   showThreads(
     thread({ ...working, pendingRuntimeRequest: pending("second", 2), updatedAt: at(3) }),
   );
+  await flush();
   expect(titles()).toEqual(["Approval needed", "Approval needed"]);
 });
 
-it("alerts a parent for each new approval from a linked task in one run", () => {
+it("alerts a parent for each new approval from a linked task in one run", async () => {
   const task = (request: ReturnType<typeof pending>) =>
     new Map([["task", { id: "task", lineage: {}, pendingRuntimeRequest: request }]]);
   showThreads(thread(working));
@@ -360,10 +387,13 @@ it("alerts a parent for each new approval from a linked task in one run", () => 
   registry.set(indexAtom, task(pending("first", 1)));
   registry.set(childrenAtom, [{ environmentId: "linked", id: "task" }]);
   registry.set(flagsAtom, new Map([[THREAD, "approval" as const]]));
+  await flush();
   expect(titles()).toEqual(["Approval needed"]);
   // Neither this environment's shell nor the parent's flag changes.
   registry.set(indexAtom, task(pending("second", 2)));
+  await flush();
   expect(titles()).toEqual(["Approval needed", "Approval needed"]);
   registry.set(indexAtom, task(pending("second", 2)));
+  await flush();
   expect(titles()).toEqual(["Approval needed", "Approval needed"]);
 });
