@@ -1,6 +1,7 @@
 import { graphemeSegmenter } from "../utils/graphemePrefix.ts";
 
 import {
+  EnvironmentId,
   ModelSelection,
   NonNegativeInt,
   OrchestratorMcpFailure,
@@ -1075,6 +1076,28 @@ const decodeThreadId = (value: string) =>
     ),
   );
 
+const decodeEnvironmentIdValue = Schema.decodeUnknownEffect(EnvironmentId);
+
+// fork: lets a script on this machine reach a thread on a linked one, such as
+// task wake relaying Alice's words to her Mac (see FORK.md).
+export const decodeEnvironment = Effect.fn("cli.thread.decodeEnvironment")(function* (
+  value: Option.Option<string>,
+  wait: boolean,
+) {
+  if (Option.isNone(value)) return undefined;
+  if (wait) {
+    return yield* new ThreadUsageError({
+      detail: "--wait follows runs on this machine, so it can't go with --environment.",
+    });
+  }
+  return yield* decodeEnvironmentIdValue(value.value.trim()).pipe(
+    Effect.mapError(
+      (cause) =>
+        new ThreadUsageError({ detail: `'${value.value}' is not an environment id.`, cause }),
+    ),
+  );
+});
+
 const threadListCommand = Command.make("list", {
   ...projectLocationFlags,
   project: Flag.String("project").pipe(
@@ -1246,14 +1269,16 @@ function messageAnswer(
  * A run waiting on a question never reaches a message queued behind it, so the
  * message answers the question instead, as the app's composer does.
  */
-const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(function* (
+// fork: exported for thread.fork.test.ts.
+export const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(function* (
   tools: ThreadTools,
   threadId: ThreadId,
   message: string,
+  environment: { readonly environmentId?: EnvironmentId }, // fork: see decodeEnvironment.
 ) {
   const { requestIds } = yield* tools.call(
     "t3_pending_request",
-    { action: "list", threadId },
+    { action: "list", threadId, ...environment },
     PendingRequestList,
   );
   const [requestId, ...others] = requestIds;
@@ -1265,7 +1290,7 @@ const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(func
   }
   const { questions } = yield* tools.call(
     "t3_pending_request",
-    { action: "read", threadId, requestId },
+    { action: "read", threadId, requestId, ...environment },
     PendingQuestions,
   );
   if (questions.length > 1) {
@@ -1281,7 +1306,7 @@ const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(func
   }
   yield* tools.call(
     "t3_pending_request",
-    { action: "respond", threadId, requestId, answers: Object.fromEntries(answers) },
+    { action: "respond", threadId, requestId, answers: Object.fromEntries(answers), ...environment },
     PendingRequestAnswered,
   );
   return requestId;
@@ -1292,6 +1317,11 @@ const threadSendCommand = Command.make("send", {
   thread: threadArgument,
   message: messageArgument,
   outputSchema: outputSchemaFlag,
+  // fork: see decodeEnvironment.
+  environment: Flag.String("environment").pipe(
+    Flag.withDescription("Linked environment the thread is in. Defaults to this one."),
+    Flag.optional,
+  ),
   wait: waitFlag,
   json: jsonFlag,
 }).pipe(
@@ -1303,12 +1333,14 @@ const threadSendCommand = Command.make("send", {
       const threadId = yield* decodeThreadId(flags.thread);
       const message = yield* readMessageArgument(flags.message);
       const output = yield* readOutputSchema(flags.outputSchema);
+      const environmentId = yield* decodeEnvironment(flags.environment, flags.wait);
+      const environment = environmentId === undefined ? {} : { environmentId };
       yield* withThreadTools(
         flags,
         Effect.fn("cli.thread.send")(function* (tools) {
           // Work already running when this is sent is not this message's to wait for.
           const followWakes = flags.wait ? yield* threadIsIdle(tools, threadId) : false;
-          const requestId = yield* answerPendingQuestion(tools, threadId, message);
+          const requestId = yield* answerPendingQuestion(tools, threadId, message, environment);
           if (requestId !== null) {
             if (flags.wait) {
               const { thread } = yield* tools.call(
@@ -1327,7 +1359,7 @@ const threadSendCommand = Command.make("send", {
           }
           const sent = yield* tools.call(
             "t3_thread_send",
-            { threadId, message, mode: "queue", ...output },
+            { threadId, message, mode: "queue", ...output, ...environment },
             OrchestratorMcpThreadSendResult,
           );
           if (flags.wait) {
