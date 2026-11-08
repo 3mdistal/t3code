@@ -102,6 +102,14 @@ import type {
 import * as CodexClient from "effect-codex-app-server/client";
 import * as CodexErrors from "effect-codex-app-server/errors";
 import * as CodexSchema from "effect-codex-app-server/schema";
+// fork: full access can review flagged commands.
+import {
+  CODEX_REVIEWED_FULL_ACCESS_T3_SERVER,
+  CODEX_REVIEWED_FULL_ACCESS_TURN_DEFAULTS,
+  codexAutoReviewNotice,
+  codexReviewedFullAccessThreadConfig,
+  codexUnreviewedMcpServers,
+} from "./CodexReviewedFullAccess.ts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -937,8 +945,13 @@ function codexRuntimeModeTurnDefaults(runtimeMode: RuntimeMode): {
 
 const codexTurnPermissions = Effect.fnUntraced(function* (
   runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+  reviewFlaggedCommandsInFullAccess: boolean | undefined, // fork: see FORK.md.
 ) {
-  const runtimeModeDefaults = codexRuntimeModeTurnDefaults(runtimePolicy.runtimeMode);
+  // fork: full access can review flagged commands.
+  const runtimeModeDefaults =
+    reviewFlaggedCommandsInFullAccess === true && runtimePolicy.runtimeMode === "full-access"
+      ? CODEX_REVIEWED_FULL_ACCESS_TURN_DEFAULTS
+      : codexRuntimeModeTurnDefaults(runtimePolicy.runtimeMode);
   const approvalPolicy =
     runtimePolicy.approvalPolicy === undefined
       ? runtimeModeDefaults.approvalPolicy
@@ -970,9 +983,12 @@ const codexTurnPermissions = Effect.fnUntraced(function* (
  */
 const codexLoadPermissions = Effect.fnUntraced(function* (
   runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+  reviewFlaggedCommandsInFullAccess: boolean | undefined, // fork: see FORK.md.
 ) {
-  const { approvalPolicy, approvalsReviewer, sandboxPolicy } =
-    yield* codexTurnPermissions(runtimePolicy);
+  const { approvalPolicy, approvalsReviewer, sandboxPolicy } = yield* codexTurnPermissions(
+    runtimePolicy,
+    reviewFlaggedCommandsInFullAccess,
+  );
   return {
     approvalsReviewer,
     // A null policy leaves the choice to Codex, on a turn and on a load alike.
@@ -1029,9 +1045,12 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
     readonly cyberAccess?: { readonly defaultProgram: string | undefined } | undefined;
     /** The user's `model_reasoning_summary` from the Codex config, when set. */
     readonly configuredReasoningSummary?: CodexSchema.V2TurnStartParams__ReasoningSummary;
+    // fork: full access can review flagged commands.
+    readonly reviewFlaggedCommandsInFullAccess?: boolean | undefined;
   }) {
     const { approvalPolicy, approvalsReviewer, sandboxPolicy } = yield* codexTurnPermissions(
       input.runtimePolicy,
+      input.reviewFlaggedCommandsInFullAccess, // fork: see FORK.md.
     );
     const selectedEffort = codexReasoningEffort(input.models ?? [], input.modelSelection);
     const effort =
@@ -1884,12 +1903,14 @@ function codexThreadRuntimeParams(input: {
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
   readonly reasoningEffort?: string | undefined;
   readonly backgroundCompaction: boolean;
+  // fork: set only when full access reviews flagged commands; these servers skip that review.
+  readonly unreviewedMcpServers?: ReadonlyArray<string> | undefined;
 }): {
   readonly cwd?: string;
   readonly model?: string;
   readonly config: Readonly<Record<string, Schema.Json>>;
 } {
-  const { mcpSession } = input;
+  const { mcpSession, unreviewedMcpServers } = input;
   const t3Server =
     mcpSession === undefined
       ? undefined
@@ -1897,6 +1918,8 @@ function codexThreadRuntimeParams(input: {
           url: mcpSession.endpoint,
           tool_timeout_sec: CODEX_T3_MCP_TOOL_TIMEOUT_SEC,
           http_headers: { Authorization: mcpSession.authorizationHeader },
+          // fork: full access can review flagged commands.
+          ...(unreviewedMcpServers === undefined ? {} : CODEX_REVIEWED_FULL_ACCESS_T3_SERVER),
         };
   const tools = mcpSession?.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
   const mcpServerConfig: Record<string, Schema.Json> =
@@ -1931,6 +1954,15 @@ function codexThreadRuntimeParams(input: {
       ...(input.reasoningEffort === undefined
         ? {}
         : { model_reasoning_effort: input.reasoningEffort }),
+      // fork: full access can review flagged commands.
+      ...(unreviewedMcpServers === undefined
+        ? {}
+        : codexReviewedFullAccessThreadConfig(
+            // As below, not over a server registered whole: Codex may apply either one last.
+            unreviewedMcpServers.filter(
+              (name) => !Object.hasOwn(mcpServerConfig, `mcp_servers.${name}`),
+            ),
+          )),
       // One app-server serves many threads, so the id goes in per-thread shell config, not its env.
       ...(input.threadId === null
         ? {}
@@ -2619,6 +2651,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             ),
             withAppServerDeadline("config/read"),
           );
+        // fork: the same read names the servers reviewed full access exempts; see FORK.md.
+        const unreviewedMcpServers = (
+          runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy | undefined,
+          names: CodexMcpServerNames,
+        ) => codexUnreviewedMcpServers(adapterOptions.settings, runtimePolicy, names.all);
         const now = yield* DateTime.now;
         const session = providerSession({
           providerSessionId: input.providerSessionId,
@@ -5790,6 +5827,44 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           return { node, request, turnItem, nativeQuestionIds };
         });
 
+        // fork: show what auto-review stopped, since the rejection otherwise only reaches the model.
+        yield* client.handleServerNotification("item/autoApprovalReview/completed", (payload) =>
+          Effect.gen(function* () {
+            const notice = codexAutoReviewNotice(payload);
+            if (notice === undefined) return;
+            const resolved = yield* resolveItemEventContext(payload.turnId);
+            if (resolved === undefined) return;
+            const { context } = resolved;
+            const nativeItemId = `auto-review:${payload.reviewId}`;
+            const completedAt = DateTime.makeUnsafe(payload.completedAtMs);
+            yield* emitProviderEvent({
+              type: "turn_item.updated",
+              driver: CODEX_PROVIDER,
+              turnItem: {
+                id: idAllocator.derive.turnItemFromProviderItem({
+                  driver: CODEX_PROVIDER,
+                  nativeItemId,
+                }),
+                threadId: context.projectionThreadId,
+                runId: context.projectionRunId,
+                nodeId: context.providerNodeId,
+                providerThreadId: context.providerThread.id,
+                providerTurnId: context.providerTurnId,
+                nativeItemRef: { driver: CODEX_PROVIDER, nativeId: nativeItemId, strength: "weak" },
+                parentItemId: null,
+                ordinal: yield* resolveItemOrdinal(context, nativeItemId),
+                type: "system_notice",
+                status: "completed",
+                title: notice.title,
+                message: notice.message,
+                startedAt: completedAt,
+                completedAt,
+                updatedAt: completedAt,
+              },
+            });
+          }),
+        );
+
         yield* client.handleServerNotification("item/agentMessage/delta", (payload) =>
           Effect.gen(function* () {
             const context = (yield* Ref.get(activeTurns)).get(payload.turnId);
@@ -8857,6 +8932,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   threadId: turnInput.threadId,
                   mcpSession,
                   mcpServerNames,
+                  // fork: full access can review flagged commands.
+                  unreviewedMcpServers: unreviewedMcpServers(
+                    turnInput.runtimePolicy,
+                    mcpServerNames,
+                  ),
                   reasoningEffort: codexReasoningEffort(models, turnInput.modelSelection),
                 }),
               }).pipe(withAppServerDeadline("thread/resume"));
@@ -8875,6 +8955,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               subscriptionSharing: adapterOptions.resolveRuntime !== undefined,
               ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
               ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),
+              // fork: full access can review flagged commands.
+              reviewFlaggedCommandsInFullAccess:
+                adapterOptions.settings.reviewFlaggedCommandsInFullAccess,
             });
             const pendingTurn = { turnInput, hasPrompt: codexInput.length > 0, startSent: false };
             yield* Ref.update(pendingRootTurns, (current) => {
@@ -9485,6 +9568,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       threadId: threadInput.threadId,
                       mcpSession,
                       mcpServerNames,
+                      // fork: full access can review flagged commands.
+                      unreviewedMcpServers: unreviewedMcpServers(
+                        threadInput.runtimePolicy,
+                        mcpServerNames,
+                      ),
                       modelSelection: threadInput.modelSelection,
                       runtimePolicy: threadInput.runtimePolicy,
                       reasoningEffort: codexReasoningEffort(models, threadInput.modelSelection),
@@ -9540,6 +9628,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   threadId: appThreadId,
                   mcpSession: yield* readMcpSession(appThreadId),
                   mcpServerNames,
+                  // fork: full access can review flagged commands.
+                  unreviewedMcpServers: unreviewedMcpServers(
+                    threadInput.runtimePolicy,
+                    mcpServerNames,
+                  ),
                   ...(threadInput.modelSelection === undefined
                     ? {}
                     : {
@@ -9557,7 +9650,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ...(threadInput.restartContinuationRunId === undefined ||
                 threadInput.runtimePolicy === undefined
                   ? {}
-                  : yield* codexLoadPermissions(threadInput.runtimePolicy)),
+                  : yield* codexLoadPermissions(
+                      threadInput.runtimePolicy,
+                      adapterOptions.settings.reviewFlaggedCommandsInFullAccess, // fork: see FORK.md.
+                    )),
               });
               // Codex resumes an active goal's turns right after the response; own them before it.
               const previousRoot = rootProviderThreads.get(nativeThreadId);
@@ -10780,6 +10876,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     threadId: threadInput.providerThread.appThreadId,
                     mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
                     mcpServerNames,
+                    // fork: full access can review flagged commands.
+                    unreviewedMcpServers: unreviewedMcpServers(input.runtimePolicy, mcpServerNames),
                   }),
                 });
               }
@@ -10835,6 +10933,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   threadId: threadInput.targetThreadId,
                   mcpSession: yield* mcpSessions.read(threadInput.targetThreadId),
                   mcpServerNames,
+                  // fork: full access can review flagged commands.
+                  unreviewedMcpServers: unreviewedMcpServers(
+                    threadInput.runtimePolicy,
+                    mcpServerNames,
+                  ),
                   ...(threadInput.modelSelection === undefined
                     ? {}
                     : {
