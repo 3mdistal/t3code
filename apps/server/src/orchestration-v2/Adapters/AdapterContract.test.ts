@@ -198,7 +198,10 @@ AdapterContract.suite("ClaudeAdapter", {
   },
 });
 
-const DEFAULT_CODEX_SETTINGS = Schema.decodeSync(CodexSettings)({});
+// fork: the recorded transcripts pin upstream's full access policy; see FORK.md.
+const DEFAULT_CODEX_SETTINGS = Schema.decodeSync(CodexSettings)({
+  reviewFlaggedCommandsInFullAccess: false,
+});
 
 const codexExtraLayer = Layer.mergeAll(
   PortScanner.layerTest,
