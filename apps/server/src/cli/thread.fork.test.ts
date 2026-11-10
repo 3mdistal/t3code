@@ -4,7 +4,12 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 
-import { answerPendingQuestion, decodeEnvironment, type ThreadTools } from "./thread.ts";
+import {
+  answerPendingQuestion,
+  decodeEnvironment,
+  decodeListScope,
+  type ThreadTools,
+} from "./thread.ts";
 
 it.effect("--environment names the linked environment a send goes to", () =>
   Effect.gen(function* () {
@@ -53,5 +58,35 @@ it.effect("--environment also routes the answer to a linked thread's question", 
         ["respond", "env-mac"],
       ],
     );
+  }),
+);
+
+// Widened so the expected objects can spell the branded environment id as a string.
+const listScope = (project?: string, environment?: string) =>
+  decodeListScope(Option.fromUndefinedOr(project), Option.fromUndefinedOr(environment)).pipe(
+    Effect.map((scope): unknown => scope),
+  );
+
+it.effect("list --environment covers all of a linked machine's projects unless one is named", () =>
+  Effect.gen(function* () {
+    assert.deepStrictEqual(yield* listScope(), { kind: "local", project: "." });
+    assert.deepStrictEqual(yield* listScope("proj-pc"), { kind: "local", project: "proj-pc" });
+    assert.deepStrictEqual(yield* listScope(undefined, " env-mac "), {
+      kind: "linked",
+      environmentId: "env-mac",
+      projectId: undefined,
+    });
+    assert.deepStrictEqual(yield* listScope(" proj-mac ", "env-mac"), {
+      kind: "linked",
+      environmentId: "env-mac",
+      projectId: "proj-mac",
+    });
+  }),
+);
+
+it.effect("list --environment refuses an empty id", () =>
+  Effect.gen(function* () {
+    const exit = yield* Effect.exit(listScope(undefined, "   "));
+    assert.isTrue(Exit.isFailure(exit));
   }),
 );
