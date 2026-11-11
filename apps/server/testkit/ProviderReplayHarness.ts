@@ -53,6 +53,7 @@ import {
   PoolFailoverDispatch,
   type WrapPoolFailoverDispatch,
 } from "../src/orchestration-v2/ProviderPoolFailover.ts"; // fork: see FORK.md.
+import { StartRetryEnabled } from "../src/orchestration-v2/ProviderStartRetry.ts"; // fork: see FORK.md.
 import * as ProviderRuntimeRecoveryService from "../src/orchestration-v2/ProviderRuntimeRecoveryService.ts";
 import type * as ProviderSessionManager from "../src/orchestration-v2/ProviderSessionManager.ts";
 import * as ProviderTurnStartServiceTestkit from "./ProviderTurnStartFixtures.ts";
@@ -233,6 +234,8 @@ export interface ProviderReplayLayerOptions {
   readonly poolCatalog?: Layer.Layer<never>;
   /** Wraps the dispatch the usage-limit hook sends `run.pool-failover` through. */
   readonly poolFailoverDispatch?: WrapPoolFailoverDispatch;
+  // fork: retry a failed Claude start once, as the server does. See FORK.md.
+  readonly startRetry?: boolean;
 }
 
 export function runOrchestratorV2ProviderReplayScenario<
@@ -435,6 +438,8 @@ export function layerWithRegistry<Error>(
         ? Layer.empty
         : Layer.succeed(PoolFailoverDispatch, options.poolFailoverDispatch),
     ),
+    // fork: opt-in, so upstream tests keep their failed starts. See FORK.md.
+    Layer.provide(Layer.succeed(StartRetryEnabled, options.startRetry === true)),
     Layer.provide(
       CheckpointStore.layer.pipe(
         Layer.provide(VcsDriverRegistry.layer),

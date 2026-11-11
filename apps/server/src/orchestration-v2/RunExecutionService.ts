@@ -72,6 +72,7 @@ import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { ProviderUsageLimitHook } from "./ProviderPoolFailover.ts"; // fork: see FORK.md.
+import { ProviderStartFailureHook } from "./ProviderStartRetry.ts"; // fork: see FORK.md.
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import { userFacingDatabaseErrorMessage } from "./UserFacingErrors.ts";
 
@@ -839,6 +840,7 @@ export const layer: Layer.Layer<
         Effect.map(Option.getOrUndefined),
       );
     const usageLimitHook = yield* ProviderUsageLimitHook; // fork: see FORK.md.
+    const startFailureHook = yield* ProviderStartFailureHook; // fork: see FORK.md.
 
     const writeFinalRunEvents = Effect.fn("RunExecutionService.writeFinalRunEvents")(
       function* (input: {
@@ -2745,6 +2747,31 @@ export const layer: Layer.Layer<
                             ),
                     ),
                   );
+        // fork: a failed start is logged and may be retried once, see FORK.md. A
+        // retry moves the run to a new attempt, so the failure written below no
+        // longer matches the run and commits nothing.
+        const startRequestedAt = DateTime.toEpochMillis(yield* DateTime.now);
+        const reportStartFailure = Effect.fn("RunExecutionService.reportStartFailure")(function* (
+          cause: Cause.Cause<unknown>,
+        ) {
+          if (Exit.isFailure(shouldStart) || Cause.hasInterruptsOnly(cause)) return;
+          yield* startFailureHook.onStartFailure({
+            threadId: input.run.threadId,
+            runId: input.run.id,
+            attemptId: input.attempt.id,
+            attemptReason: input.attempt.reason,
+            driver: input.session.driver,
+            providerInstanceId: input.run.providerInstanceId,
+            model: input.modelSelection.model,
+            elapsedMs: DateTime.toEpochMillis(yield* DateTime.now) - startRequestedAt,
+            cause,
+            providerTurnReported: (yield* Ref.get(latestRootProviderTurn)) !== null,
+            continuation:
+              input.message.createdBy === "agent" && input.message.creationSource === "provider",
+            compact,
+            resume: input.resume === true,
+          });
+        });
         yield* Effect.andThen(shouldStart, startTurn).pipe(
           Effect.tap(() => launches.accepted(input.attempt.id)),
           // Wait for acceptance so abandoned startup cannot leave a refresher
@@ -2762,6 +2789,7 @@ export const layer: Layer.Layer<
             }).pipe(
               Effect.andThen(launches.finish(input.attempt.id, false)),
               Effect.andThen(Fiber.interrupt(providerEventFiber)),
+              Effect.andThen(reportStartFailure(cause)), // fork: see FORK.md.
               Effect.andThen(Ref.get(latestProviderThread)),
               Effect.flatMap((providerThread) =>
                 Ref.get(latestTurnItemOrdinal).pipe(
