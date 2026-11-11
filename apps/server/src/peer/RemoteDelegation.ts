@@ -302,6 +302,14 @@ const make = Effect.gen(function* () {
       }
       const parentNodeId = parentRun.rootNodeId;
       const { target } = input;
+      // fork: baseRef picks the ref a worktree there starts from; see FORK.md.
+      if (input.isolation !== "worktree" && input.baseRef !== undefined) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message:
+            'baseRef needs isolation "worktree"; a shared task runs in that project\'s checkout. Nothing was launched.',
+        });
+      }
       // The provider and model inherit as they do for a task here. Another
       // provider there has no model to inherit, so the caller names one.
       const inherited = parent.thread.modelSelection;
@@ -376,7 +384,14 @@ const make = Effect.gen(function* () {
           ...(interactionMode === undefined ? {} : { interactionMode }),
           // A remote worktree branches from the peer project's default branch, fetching only its configured remote.
           ...(input.isolation === "worktree"
-            ? { workspaceStrategy: { type: "worktree" as const, startFromOrigin: true } }
+            ? {
+                workspaceStrategy: {
+                  type: "worktree" as const,
+                  // fork: or from baseRef, a ref on that project's origin; see FORK.md.
+                  ...(input.baseRef === undefined ? {} : { baseRef: input.baseRef }),
+                  startFromOrigin: true,
+                },
+              }
             : {}),
           message: task,
           clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
