@@ -3391,6 +3391,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                   return { taskId: parent.subagents[0]!.id };
                 }).pipe(Effect.orDie),
               runStatus: () => Effect.succeed(null),
+              heldThere: () => Effect.undefined, // fork: limits, see FORK.md.
             }),
         });
         yield* Effect.gen(function* () {
