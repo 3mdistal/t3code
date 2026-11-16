@@ -65,6 +65,7 @@ import {
 import { ProviderModelsSection } from "./ProviderModelsSection";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { ProviderLimitedUntil } from "./ProviderLimitedUntil"; // fork: see FORK.md.
+import { ProviderSignInEnd } from "./ProviderSignInEnd"; // fork: see FORK.md.
 import { ProviderAccentColorPicker } from "./ProviderAccentColorPicker";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
 import { PROVIDER_PRESENTATION } from "../usage/usageProviders";
@@ -1106,6 +1107,7 @@ export function ProviderInstanceCard({
           </T>
         </span>
         {authLabel ? <span>· {authLabel}</span> : null}
+        <ProviderSignInEnd auth={liveProvider?.auth} separator="· " />
         {inlineStatusDetail ? (
           <span className="min-w-0 [overflow-wrap:anywhere]">· {inlineStatusDetail}</span>
         ) : null}
@@ -1281,6 +1283,9 @@ export function ProviderInstanceCard({
                   In <Var>{poolName}</Var> pool
                 </T>
               </span>
+            ) : null}
+            {enabled ? (
+              <ProviderSignInEnd auth={liveProvider?.auth} className="mt-0.5 block text-xs" />
             ) : null}
             <ProviderLimitedUntil
               provider={liveProvider}
