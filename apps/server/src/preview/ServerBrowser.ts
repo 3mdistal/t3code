@@ -147,6 +147,9 @@ const REVEAL_VIEWER_WAIT_MS = 1000;
 const REVEAL_DESKTOP_SHOWN_WAIT_MS = 3000;
 const NOT_VISIBLE_REASON =
   "No client has this tab on screen: the user is not looking at this thread, or its browser panel shows something else. The tab stays in this thread's browser panel. If the user should see it, tell them to open it there; opening it again will not show it.";
+// fork: a desktop tab draws only while T3's window is drawn, so a viewer of one still without a
+// frame after this is told why. See "A viewer of a hidden tab" in FORK.md.
+const VIEWER_FIRST_FRAME_TIMEOUT = "5 seconds";
 
 const DESKTOP_MISSED_WARNING =
   "The desktop app did not take this tab, usually because no T3 Code window is open. It runs in T3's separate headless browser, which does not share the desktop app's sign-ins or cookies, and some sites refuse to sign in there. If the page needs the user's accounts, ask them to open the T3 Code window, then open the page again in a new tab (reuseExistingTab false).";
@@ -375,7 +378,9 @@ export type ServerBrowserViewerOutput =
       readonly sizeBytes: number;
     }
   | { readonly _tag: "gone" }
-  | { readonly _tag: "reconnect" };
+  | { readonly _tag: "reconnect" }
+  // fork: no frame reached the viewer in time, as on a tab T3 can't draw. See FORK.md.
+  | { readonly _tag: "unpainted" };
 
 export interface ServerBrowserViewer {
   readonly output: Queue.Dequeue<ServerBrowserViewerOutput>;
@@ -3767,6 +3772,7 @@ const make = Effect.gen(function* () {
     let liveFrameGeneration = 0;
     const maxWidth = Math.max(1, Math.round(input.maxWidth));
     const maxHeight = Math.max(1, Math.round(input.maxHeight));
+    let painted = false; // fork: see VIEWER_FIRST_FRAME_TIMEOUT.
     const startScreencast = (scale: number) => {
       screencastScale = scale;
       screencastParams = screencastParams.then(async () => {
@@ -3791,6 +3797,7 @@ const make = Effect.gen(function* () {
       }
       if (Queue.offerUnsafe(output, { _tag: "frame", data, ack })) {
         if (data.byteLength > 0) lastFrameData = data;
+        painted = true; // fork: only a frame the viewer will get counts. See VIEWER_FIRST_FRAME_TIMEOUT.
         return "queued" as const;
       }
       runFork(ack);
@@ -3858,8 +3865,12 @@ const make = Effect.gen(function* () {
       selectPress: null,
       selectMenu: null,
       push: (next) => {
+        if (Queue.offerUnsafe(output, next)) {
+          // fork: only a frame the viewer will get counts. See VIEWER_FIRST_FRAME_TIMEOUT.
+          if (next._tag === "frame") painted = true;
+          return;
+        }
         // Dropped frames must still release Chromium.
-        if (Queue.offerUnsafe(output, next)) return;
         if (next._tag === "frame") {
           runFork(next.ack);
           if (!viewerClosed && !streamPaused) {
@@ -4005,6 +4016,18 @@ const make = Effect.gen(function* () {
         yield* Effect.forkScoped(Effect.promise(() => pushStill(false)));
       }
     }
+    // fork: see VIEWER_FIRST_FRAME_TIMEOUT. Armed when the viewer starts streaming, and again
+    // when it resumes before any frame reached it.
+    const noticeUnpainted = Effect.sleep(VIEWER_FIRST_FRAME_TIMEOUT).pipe(
+      Effect.andThen(
+        Effect.sync(() => {
+          if (!painted && tab.desktop && !viewerClosed && !streamPaused) {
+            viewer.push({ _tag: "unpainted" });
+          }
+        }),
+      ),
+    );
+    if (!streamPaused) yield* Effect.forkScoped(noticeUnpainted);
     const setPaused: ServerBrowserViewer["setPaused"] = Effect.fn("ServerBrowser.setPaused")(
       (paused: boolean) =>
         Effect.promise(async () => {
@@ -4034,6 +4057,7 @@ const make = Effect.gen(function* () {
             return;
           }
           lastFrameData = null;
+          if (!painted) runFork(noticeUnpainted); // fork: see VIEWER_FIRST_FRAME_TIMEOUT.
           const generationBeforeStart = liveFrameGeneration;
           await startScreencast(1);
           if (
