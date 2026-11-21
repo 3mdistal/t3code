@@ -1575,6 +1575,60 @@
       }
     ]
   ],
+  "aef5df95b3f3c660": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["MCP サーバーを ", ["count"], " 回確認しました"]
+      }
+    ]
+  ],
+  "888e374f90f72c5c": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["MCP サーバーの確認を ", ["count"], " 回試みました"]
+      }
+    ]
+  ],
+  "e9b9f9db57cc859f": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["MCP サーバーを ", ["count"], " 件設定しました"]
+      }
+    ]
+  ],
+  "f80b4b6d124f8863": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["MCP サーバー ", ["count"], " 件の設定を試みました"]
+      }
+    ]
+  ],
+  "b4bd920198f2446f": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["MCP サーバーを ", ["count"], " 件削除しました"]
+      }
+    ]
+  ],
+  "b9a1b086b2f18ed6": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["MCP サーバー ", ["count"], " 件の削除を試みました"]
+      }
+    ]
+  ],
   "615176df27d7c853": [
     [
       "count",
@@ -5004,6 +5058,48 @@
       }
     ]
   ],
+  "51963f5d0bd9ccdf": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "MCP サーバーを一覧表示しました",
+        "declined": "MCP サーバーの一覧表示は拒否されました",
+        "failed": "MCP サーバーを一覧表示できませんでした",
+        "inProgress": "MCP サーバーを一覧表示しています",
+        "other": "MCP サーバーを一覧表示しています",
+        "stopped": "MCP サーバーの一覧表示を中止しました"
+      }
+    ]
+  ],
+  "e6cda34a73899236": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "MCP サーバーを設定しました",
+        "declined": "MCP サーバーの設定は拒否されました",
+        "failed": "MCP サーバーを設定できませんでした",
+        "inProgress": "MCP サーバーを設定しています",
+        "other": "MCP サーバーを設定しています",
+        "stopped": "MCP サーバーの設定を中止しました"
+      }
+    ]
+  ],
+  "5ab61492f25b40ff": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "MCP サーバーを削除しました",
+        "declined": "MCP サーバーの削除は拒否されました",
+        "failed": "MCP サーバーを削除できませんでした",
+        "inProgress": "MCP サーバーを削除しています",
+        "other": "MCP サーバーを削除しています",
+        "stopped": "MCP サーバーの削除を中止しました"
+      }
+    ]
+  ],
   "18b653ce619754d2": [
     [
       "status",
@@ -5432,6 +5528,9 @@
   "4dd1e2dd1d52ded5": "環境の設定を更新",
   "ed540e076c53684e": "テーマを読み取る",
   "d2adc348f98c2ee6": "テーマを設定",
+  "97c5edf5963a188d": "MCP サーバーを一覧表示",
+  "eb9a5eca00ab1289": "MCP サーバーを設定",
+  "8c543c73a3b7c3f5": "MCP サーバーを削除",
   "5d0073f8f89c6872": "プロジェクトのスレッドを起動",
   "4409a4deca3eda41": "プロジェクトを一覧表示",
   "f9e808763f69d497": "プロジェクトを読み取る",
@@ -5819,6 +5918,7 @@
   "87b0b4cbe64e9021": "パスワード",
   "3d000b56e95f3150": "操作権を手放す",
   "0633c3bcdcb95b2f": "操作権を取得",
+  "544501e80b3b6e61": "This tab can't draw while T3's window is minimized or covered on the computer it runs on. Bring T3 into view there and the page will appear here.",
   "b8ba763621bcdd70": "サーバーのブラウザーはこのページを読み込みましたが、描画していません。再読み込みするか、このコンピューターのブラウザーでページを開いてください。",
   "db4deed9433e0482": "ページがファイルを求めています。",
   "730765790c9965e2": "ページがファイルを求めています。",
@@ -6150,6 +6250,7 @@
   "04c97ae61f290b83": "サイドチャットは最初のメッセージの後に開始できます。",
   "48b6684ebd5e0190": "スレッドのワークツリーの準備ができると利用できます。",
   "f8abce94738017ae": "コンテキストを圧縮できませんでした。",
+  "b5c3bd0f05b3cde3": "チャットは現在入力を受け付けられません。",
   "a4207f6bc2774754": [
     [
       "count",
@@ -7395,6 +7496,26 @@
     ]
   ],
   "a775ec2c21165f4b": "スレッドをスヌーズできませんでした",
+  "09f903630758b13d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Archive ", ["count"], " thread?"],
+        "other": ["Archive ", ["count"], " threads?"]
+      }
+    ]
+  ],
+  "5eeb5a69438df013": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Failed to archive ", ["count"], " thread"],
+        "other": ["Failed to archive ", ["count"], " threads"]
+      }
+    ]
+  ],
   "67b15904fced4288": [
     [
       "count",
@@ -7520,6 +7641,7 @@
   ],
   "2f664754d005d9a7": "アクティブなスレッドが見つかりません。",
   "6095e59daf8ac2d6": "リンク済み",
+  "b8143e181a090206": "Background wake cancelled",
   "957f597e50409e51": "スレッドが完了しました",
   "641b628eee739c41": "承認が必要です",
   "c49b9856256d0529": "スレッドが失敗しました",
@@ -8019,6 +8141,8 @@
   "c5fc2d75a8e09dbd": "パス",
   "e33e526a47f7ef55": "ブランチ",
   "ab5f392a477e78d2": "下書きを破棄",
+  "a9c744b211a180ea": "Tags",
+  "a04a0393e5cd872c": "New tag…",
   "4764ea56fa675e1b": "スレッド内を検索",
   "b0ee53f27b5d15c8": [["branch"], " で新しいスレッド"],
   "b57c98da94af259e": "スレッドのピン留めを解除",
@@ -8483,6 +8607,8 @@
   "a1c2e064ead9e88d": "新しいスレッドを開始できませんでした",
   "c9f0735ef91f895b": "プロジェクトはまだ利用できます。もう一度下書きを開いてみてください。",
   "b3036052b23a9f21": "リンクを開けませんでした",
+  "f1d7e5d36c3254ae": ["Reconnect ", ["environment"], " to set up its account pools."],
+  "639c79010b0f2ce8": "Connect an environment to set up its account pools.",
   "967eb96bfc72256f": ["プロバイダーを設定するには ", ["label"], " に再接続してください。"],
   "e005ab50ede7a5e6": "プロバイダーを設定するには環境を接続してください。",
   "a960069362011d15": [
@@ -9184,6 +9310,8 @@
   "ddb7e6f8ce99e657": "このマシンでエージェントを実行できる人だけが、送信または拒否できます。",
   "03c1eb603c112f47": "送信しない",
   "653405e4ed498d9f": "送信",
+  "a2d36524ccd2b5fb": [["lineStart"], "–", ["lineEnd"], " 行目"],
+  "f63fb71a692af97e": "ファイルの内容",
   "a74ff7b09cc64019": [
     [
       "count",
@@ -9410,8 +9538,10 @@
     },
     " アプリを読み込めません"
   ],
-  "03266c0790a8be16": [["server"], " にサインインしました"],
   "247271111f0b1553": [["server"], " にサインイン"],
+  "03266c0790a8be16": [["server"], " にサインインしました"],
+  "f52e87345a345e4a": [["server"], " は T3 Code でのサインインが必要です"],
+  "40444c5493b45927": "エージェントがこのサーバーを使うにはサインインが必要です。ブラウザでサインインを完了してください。",
   "8aecbd38f1facf71": "ブラウザーでアクセスを許可してください。その後、読み込まれない場合があるページが開きます。そのページのアドレスをコピーして、ここに貼り付けてください。",
   "2281dc87b05d4a4c": "サインインを開始しています…",
   "f91296e641fed934": "サインインページを開く",
@@ -9730,7 +9860,6 @@
   "80c1884a08d542b2": "中断",
   "a004925201ea5f96": ["ターミナルの抜粋、", ["label"]],
   "f983c86e40757526": [["lineStart"], " 行目"],
-  "a2d36524ccd2b5fb": [["lineStart"], "–", ["lineEnd"], " 行目"],
   "5ab46cb99970414f": "キャプチャしたターミナルの出力",
   "557a3ede45db441c": ["ターミナルの抜粋、", ["label"], "、期限切れ"],
   "ebd68575d384a0ee": [
@@ -11244,6 +11373,24 @@
   "aed00530c8bb0c82": [["origin"], " のバックエンドを追加しますか？"],
   "f27e279e67a9c931": "バックエンドを追加しました",
   "7a8dae29148e27a5": "環境は保存され、アプリの起動時に再接続されます。",
+  "7b4623d8a8c40d19": "Could not open the thread",
+  "3177ae69d202e386": [
+    "It's archived on ",
+    ["machine"],
+    ". Unarchive it in Settings › Archive to open it."
+  ],
+  "95fe4d9c50d52a83": [
+    "The thread is on ",
+    ["machine"],
+    ", but T3 can't reach that machine right now."
+  ],
+  "6dc99d971cabd74f": ["The thread may be on ", ["machines"], ". T3 couldn't check there."],
+  "f126ecdbac2120f7": "The thread is on a machine this app hasn't been connected to.",
+  "226f0f3589b53b3f": "T3 is still loading its machines. Try the link again in a moment.",
+  "59663bc2895bd020": "Thread not found",
+  "01a88504596ec54a": "No connected machine has this thread. It may have been deleted.",
+  "1ededa415d6db57d": "Looking for the thread…",
+  "d62fc8fa2388d7d0": "It's hidden by the tag filter.",
   "558601d482b1febd": "キャプチャしたウィンドウが大きすぎて添付できません。",
   "93fbb6b070dc4427": "添付ファイルを 1 つ削除してから、もう一度キャプチャしてください。",
   "1da8e254fec84eb7": "キャプチャしたウィンドウを下書きに保存できませんでした。",
@@ -11669,7 +11816,6 @@
   "9b06e8601b5b3727": "メンションをコピー",
   "b0e67819483ba238": "メンションをコピーできませんでした",
   "95acc5776c80a51d": "このプロジェクトのチャットを開いてから、もう一度お試しください。",
-  "b5c3bd0f05b3cde3": "チャットは現在入力を受け付けられません。",
   "da538f16f19de0d3": "読み込んでいます…",
   "4a60f865b23293c1": [["projectName"], " のファイルを検索"],
   "2a318dcf1e4415f9": [["error"], " クリックして再試行してください。"],
@@ -11698,7 +11844,6 @@
       }
     ]
   ],
-  "f63fb71a692af97e": "ファイルの内容",
   "ae286e68c57057fb": "ファイルを読み取れませんでした",
   "ef170ae189520528": "ファイルのプレビューを読み込めません。",
   "bc03e11dd5872fd5": "ワークスペースの画像を読み込めません。",
@@ -14676,6 +14821,7 @@
   "f52bb55b43d2db0c": "ID",
   "13b83d289879b6f2": "構成",
   "9a31e29d56f5ffe8": "サインイン",
+  "9ec857cb5ae769d8": "Instance IDs starting with 'pool_' are reserved for account pools.",
   "0e8544b32529eff2": "インスタンス ID は必須です。",
   "2769938afa6ea521": "インスタンス ID は 64 文字以内にしてください。",
   "26be4b5c77d7d068": "インスタンス ID は英字で始め、英字、数字、'-'、'_' のみを使用してください。",
@@ -16424,7 +16570,7 @@
   "9d32746c0e493ffb": "ベータ",
   "305873990baf4738": "サイドバーのスレッドをプロジェクトフォルダーにまとめます。ピン留めしたスレッドは上部に残り、スヌーズ中と対応済みはフォルダーの下に表示されます。",
   "ccc1e5c173b087a2": "シンプルなサイドバー(プロジェクトでグループ化)",
-  "d15c3375b72fa1de": "フォルダー内のスレッドを 2 行で表示します。1 行目にタイトル、2 行目に「外観」でサイドバーのスレッドカードに配置した項目を表示します。",
+  "d554977f97a90a2e": "When threads are grouped, show them on two lines: the title, then the items you place on the sidebar thread card in Appearance, the status, and the age.",
   "6601877529f4e924": "2 行のフォルダー行",
   "53d1365efb943e75": "スレッドをゲストと共有します。ゲストはブラウザーでライブで閲覧し、あなたが承認したメッセージを送信できます。ゲストリンクを使うには T3 Connect にサインインしてください。",
   "8d64869059ad6f90": "ゲストリンク",
@@ -16437,6 +16583,8 @@
   "bb45f1f3e73b1a88": "混在",
   "1fdf38562bbcf86e": "Claude または Codex のターンの後、空の入力欄に次のメッセージの予測を表示します。Tab で使用します。毎回、プランでキャッシュされたリクエストが 1 つ追加されます。Codex 0.165 以降が必要です。Claude のスレッドは再起動時に更新されます。",
   "ab8c13ed56c1c28b": "次のプロンプトを提案",
+  "4674823505f89562": "エージェントは T3 Code を経由して HTTP MCP サーバーに接続します。T3 Code がサインインを行い、その情報をエージェントの設定に含めません。他の場所でサインインしたサーバーは、ここで改めてサインインします。開いているスレッドは、エージェントの再起動時に切り替わります。",
+  "889c35cc22f62748": "MCP ゲートウェイ",
   "a9a30551ce8c448f": "Simlock デバイスホスト",
   "852caba091be79ab": "Mac では、すべてのファイルを書き込む代わりに、T3 ホームフォルダーにキャッシュしたチェックアウトから新しいワークツリーを複製します。できない場合は Git の通常のチェックアウトを使います。オフにするとキャッシュは削除されます。",
   "eaa192350a5a77de": "高速ワークツリーチェックアウト",
@@ -16619,6 +16767,155 @@
   "e23483a27292247a": "T3 Code が再起動し、このコンピューターで再びサーバーを実行します。",
   "ad4c0dc7cb149010": "再起動してオフにする",
   "6cf55bab5d92fa90": "再起動してオンにする",
+  "221cdc1f50bfc86f": [["amount"], " available"],
+  "b2e726ef35875612": [["amount"], " left"],
+  "60e9402592ebc1b8": "All agents stopped",
+  "f4716345299af0b0": "All agents paused",
+  "a938bd42d9c50e2f": ["Off until ", ["time"]],
+  "fc4dee90ce2fca8d": "Within limits",
+  "93efe2d31392f93f": "一時停止中",
+  "5de05863c46bbccf": "Critically low on memory",
+  "2b90b74fd5bbad51": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["state"], " · ", ["count"], " thread waiting"],
+        "other": [["state"], " · ", ["count"], " threads waiting"]
+      }
+    ]
+  ],
+  "53bfef280c9a9563": "no readings yet",
+  "4aed37e3b29d71fe": [["percent"], "% in use (", ["left"], ")"],
+  "7f5dc44920cdaea9": [["percent"], "% in use (", ["left"], ", ", ["available"], " available)"],
+  "032cd77257dbf4c5": [["usage"], " · CPU ", ["cpu"], "%"],
+  "3c6a5e578aedfe1e": ["at ", ["percent"], "%"],
+  "f722ee7956e331eb": "when memory pressure warns",
+  "a9b526d6d63a2269": ["over ", ["percent"], "% CPU"],
+  "79fea5696150bd73": "Never holds new agent work",
+  "84c96527b03e23e2": ["Holds new agent work ", ["conditions"], " (custom lines)"],
+  "a43b83bc409491b8": ["Holds new agent work ", ["conditions"]],
+  "ae7a5f2d47a3280b": ["Holds new agent work at ", ["percent"], "%"],
+  "77b99e21ee6d2dbb": ["under ", ["amount"]],
+  "dcc551fddb4ef7a7": ["Starts it again under ", ["percent"], "%"],
+  "6aea36283d516448": ["over ", ["amount"]],
+  "5cd702865461ab67": ["Stops the newest turn at ", ["percent"], "%"],
+  "eb39a784d98d5459": "Hold new work under",
+  "9f4ffb1c053ce54b": "…or under",
+  "a9bfef011837eb01": "Start again over",
+  "1ecee991428c5116": "…and over",
+  "e6fd9c1d40d49fcf": "Stop the newest turn under",
+  "1142f20ac1a3a39b": "Hold new work over CPU",
+  "07783ff99ee49ee6": "Hold work at a share of memory too",
+  "131ea9a4507b4e55": "Empty fields stay off.",
+  "ff4b2b17b01d442d": "Empty fields follow the percentage. A filled one wins.",
+  "2ae9e920fa624e66": "Off",
+  "bec4a2fae6c731b8": "default",
+  "f6f3b436a213e32f": "Edit limits",
+  "1b2237fd807f3572": [
+    "Limits on ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "ec0950b340037ffe": "How full agents may make this machine's memory before T3 holds their new work. Messages you send yourself always start.",
+  "ae3d4e7cc32bc88d": "Hold work at a share of memory too",
+  "709b2b277aee1dcb": "macOS memory pressure holds new agent work when it warns, and stops the newest turn when it's critical.",
+  "9631f0bb6fe88fe5": "Advanced: set each line yourself",
+  "2151ac47cfc1fc60": [
+    "Use up to",
+    " ",
+    {
+      "t": "span",
+      "i": 1,
+      "c": [
+        {
+          "i": 2,
+          "v": "v"
+        },
+        "%"
+      ]
+    },
+    " ",
+    "of this machine's memory"
+  ],
+  "eba78589fd402b16": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "% · more room for you"
+  ],
+  "8a9d79395e3bc4e9": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "% · more for agents"
+  ],
+  "cf51631fcd864ae8": [
+    "Also holds work while available memory is under",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " GiB. “Left” is the room programs can still reserve, so it counts the page file."
+  ],
+  "46d479d1b152442f": [["server"], " を保存しました"],
+  "d4a54e392cc7b9aa": [["server"], " を追加しました"],
+  "f59c4eab59b5c8dd": "MCP サーバーを追加",
+  "d3262164682ff1f5": [["server"], " を編集"],
+  "66436082d2f0231b": [["server"], " を T3 Code に追加"],
+  "8c7e8e15a62e2dea": "T3 Code の接続方法",
+  "b9c4c7d3dfe7987e": "クライアント登録",
+  "e97d4e7821636f8b": "保存済み。入力すると置き換わります。",
+  "29dd981bf838aad1": "クライアントにある場合のみ",
+  "a09e9567c6f08d66": ["T3 Code はこれらの設定を引き継ぎません: ", ["settings"], "。"],
+  "be21b2f58d2e4c60": "ヘッダー名",
+  "1894118c5ac15892": "変数名",
+  "3bcdb4aa83c99ebf": "値",
+  "427ae6ae4b00ea39": ["ヘッダー ", ["name"], " の値"],
+  "9d81377ebcc1ad8c": [["name"], " の値"],
+  "305dbd9eab931373": "ヘッダーを削除",
+  "a8f1086a51ee475d": "変数を削除",
+  "6c0859dc1af3b156": "すべてのエージェントが T3 Code から利用します。エージェント自身の設定は変わりません。",
+  "c6441dec648218e1": "この環境のすべてのエージェントが利用します。",
+  "dc634d8a4725cea7": "URL",
+  "4b38d6d240fa28ea": "引数（1 行に 1 つ）",
+  "6447d18e36447191": "ヘッダー",
+  "9cdd790f59a62a8e": "環境変数",
+  "c9ecf66bcd100d79": "ヘッダーを追加",
+  "68a76cecbc1e0b6d": "変数を追加",
+  "51084dc8b78ed141": [
+    {
+      "t": "code",
+      "i": 1,
+      "c": "${NAME}"
+    },
+    " と書くと、ここに保存せずに環境の変数から値を読み取ります。"
+  ],
+  "8bc4b2121710b2ea": "クライアント登録",
+  "5f35cdb6701a255d": "自動",
+  "503855211a14e0ae": "手動",
+  "f119b08bc6441449": "Google など、T3 Code によるクライアント登録を許可しないサーバー向けに、サーバーで登録したクライアントを使います。",
+  "86e96d05466345ab": "サーバーが OAuth でサインインし、許可している場合、T3 Code が自動でクライアントを登録します。",
+  "43c1f0f9ff920a00": "クライアント ID",
+  "c684ff9c409fc8c0": "クライアントシークレット",
+  "2645be659a9140fb": "発行者（サーバー自身と異なる場合）",
+  "7cdd2d273988c65d": "トークンエンドポイント（発行者のアドレスと異なる場合）",
+  "27b44316eab62b46": "サーバーを追加",
+  "47ad995f980033f7": "T3 Code にはこの名前のサーバーがすでにあります。",
+  "d5ae1220fef464ca": "小文字、数字、- と _ を使い、先頭は文字にしてください。",
+  "b8f689eb90bde889": "サーバーを起動するコマンドを入力してください。",
+  "5997d8db800cf069": "サーバーの URL を入力してください。",
+  "eed34bc76fe74838": "http:// または https:// の URL を入力してください。",
+  "7c9b0b2119661b39": "登録したクライアント ID を入力してください。",
+  "c2ac0eee8da337ef": "空白を含まない名前を付けてください。",
+  "25a4a012dd886310": "この名前は上ですでに使われています。",
+  "00d8e3b4b0df9b81": "値を入力するか、削除してください。",
+  "5528dc2da8d80128": "シークレット",
   "cf6dd5eb5d624b4b": "マイク (優先順)",
   "77ed3a8ee4c895f3": [["name"], " を上へ移動"],
   "efea9381e4240de0": [["name"], " を下へ移動"],
@@ -17006,7 +17303,6 @@
   "35ec87449559ba42": "セットアップ",
   "7785b9c923092c58": "ランタイム",
   "245c4473a9c5c88f": "モデル",
-  "68a76cecbc1e0b6d": "変数を追加",
   "e141c49816ed7a1f": "このプロジェクトで上書きされています",
   "efdd729d1ffcfa07": [
     {
@@ -17017,6 +17313,14 @@
     "として認証済み"
   ],
   "04f54f84318fea01": "または、次のコマンドで手動更新",
+  "b74b94f4801d8a4a": [
+    "In ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " pool"
+  ],
   "8e728d2eab98cf3d": "認証を続行",
   "a6f85db69fe94dc7": [
     "このインスタンスは",
@@ -17075,6 +17379,34 @@
   "f3208165e06efd92": "下へ移動",
   "b6ad307ba765d6f4": "名前とオプションを編集",
   "082c6baa31baf1c7": "カスタムモデルを削除",
+  "fd4dfd722cfbfaff": ["Limited until ", ["time"]],
+  "e91567c2f4fed0f4": ["Continues the same conversations as ", ["accounts"]],
+  "0668d60747aa30eb": "Own conversation history, so switching to or from it uses a summary",
+  "68adfa65ffdce94e": ["Same login as ", ["accounts"]],
+  "25fa38c5a74a5134": [
+    "All ",
+    ["total"],
+    " models are available with the same options in every ticked account"
+  ],
+  "0490711474de859e": [
+    ["available"],
+    " of ",
+    ["total"],
+    " models are available with the same options in every ticked account"
+  ],
+  "7141f8ae67fb7b5e": "Share the work across accounts",
+  "93b5359e8b2b9df7": "Pool a provider's accounts into one model picker entry. A thread runs on the account with the most usage left until it hits a limit, then moves on: Claude from a summary, a shared Codex home natively.",
+  "3728be19b1f71791": "Pool these accounts",
+  "7927a56ea201c929": [
+    "One ",
+    ["provider"],
+    " entry in the model picker, with turns routed across the ticked accounts."
+  ],
+  "6e8cb0dd14f438ec": "Tick at least two accounts to turn the pool on.",
+  "5ac065aca90478b0": ["Pool ", ["provider"], " accounts"],
+  "297e97d1d41d05f7": ["Include ", ["account"], " in the ", ["provider"], " pool"],
+  "879d02325720844f": "This environment's server is too old for account pools. Update it to use them.",
+  "0afeaee1ac23c49a": "Add a second account for a provider on the Providers page to pool them.",
   "6dd647ab5f06aad0": "起動引数",
   "1133859d617c8eea": "CLAUDE_CONFIG_DIR のパス",
   "edc61db5a86061b3": "自動圧縮のしきい値",
@@ -17228,6 +17560,8 @@
   "b66d68c080ce9070": "インストールをキャンセル",
   "5970e844f127f37f": "ダウンロードしたランタイムを削除",
   "b539d9ac22f1d10e": "セットアップのステータスを再試行",
+  "cfcd9f0f8b4f3ee5": ["Sign-in ended ", ["date"]],
+  "49643462c16af788": ["Signed in until ", ["date"]],
   "47707c446d5d4f6b": "今はスキップ",
   "b745d481a18e6108": "オフ",
   "66767f7dc1521327": "PR の読み取り",
@@ -17529,7 +17863,6 @@
   "5c31830a0107114a": ["「", ["title"], "」を削除しますか？"],
   "916cac37cfe13e64": "この操作は元に戻せません。",
   "b0526919863fa87e": "スケジュールタスクを更新できませんでした",
-  "93efe2d31392f93f": "一時停止中",
   "1c4e8f979f5fe1f0": "待機中",
   "9eef6c4b1c023fee": [["title"], " を有効にする"],
   "8e922e5211799412": [["title"], " の操作"],
@@ -18058,7 +18391,7 @@
   "cbf6a6bbc17e75e1": "アプリがフォーカスされているときに、別のスレッドの完了・失敗や、入力・承認の要求をトースト通知で表示します。",
   "83ca942c7163904f": "環境をまたいで同じリポジトリをまとめて表示します。",
   "609da998ca13521e": "サイドバーのプロジェクト選択メニューとコマンドパレットでの表示順です。",
-  "b4c541137a76b351": "作業中と監視中のスレッドを「作業中」セクションにまとめます。対応が必要になると受信トレイの先頭に戻ります。「試験的機能」のシンプルなサイドバーには「作業中」セクションはありません。",
+  "8627946daba3c643": "Fold working and monitoring threads into a Working section. They return to the top of the inbox when they need you. Grouping or filtering the boring sidebar by status shows them there instead.",
   "e815f49e5abedcfd": "スレッドのピン留めを解除する前に確認します。",
   "41210f99adeeba78": "インラインのアーカイブボタンは、もう一度クリックするまでスレッドをアーカイブしません。",
   "84f3d2cefc8d2a74": "スレッドとそのチャット履歴を削除する前に確認します。",
@@ -18257,7 +18590,20 @@
   "df39fd80b3b9e7e7": "設定の検索結果",
   "be82bbfef472ab44": "一致する設定はありません",
   "6dc60d2bf74253b3": "すべてのナビゲーション項目を表示",
+  "4ffc7bec32e0b867": ["ナビゲーション項目: ", ["total"], " 個中 ", ["enabled"], " 個がオン"],
   "e164e8883d084536": "サイドバーに表示するリンクを選択します。設定は常に表示されます。このデバイスに保存されます。",
+  "7d79f3ae32610465": [
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " 個中 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 個がオン"
+  ],
   "f9f538bd9cc68303": "サイドバーのスレッドカードに何をどこに表示するかを選びます。",
   "333f3ccf5decfe2b": "サイドバーのスレッド行をデフォルトに戻す",
   "5493cf82a84deb83": [["item"], "を削除しました。"],
@@ -19421,21 +19767,48 @@
   "fa7d4ad3c25e571f": "スレッド詳細カードに表示する項目を選びます。カード上で右クリックするとこの一覧が開き、項目をドラッグすると移動できます。",
   "924e03e2b25540c1": "スレッドの詳細をデフォルトにリセット",
   "6376ba05eace0f70": ["スレッドの詳細: ", ["total"], " 個中 ", ["enabled"], " 個がオン"],
-  "7d79f3ae32610465": [
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " 個中 ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " 個がオン"
-  ],
   "101fae6e491fcc9e": "新規作成・再生成するスレッドタイトルのプロンプトに追加されます。",
   "c8d5543577ecec87": "スレッドタイトルの指示をデフォルトにリセット",
   "4a1a459e284d0d3e": "タイトルは数語にしてください。主な話題を先頭にしてください。",
+  "66029954dc3532cb": "MCP サーバー",
+  "f0636125267e255b": ["サインアウトできませんでした: ", ["server"]],
+  "7f29049c25857579": ["サインアウトしました: ", ["server"]],
+  "50c4ca8304c74866": [["server"], " を削除できませんでした"],
+  "e63d54d19bfab6c5": [["server"], " を削除しました"],
+  "3945df5ce3096fc9": ["サインアウト: ", ["server"]],
+  "ca1bdac0c5379462": [["server"], " を再確認"],
+  "4f9386d0bebc066a": [["server"], " のその他の操作"],
+  "68175de4e6df4d1d": [["server"], " を削除しますか？"],
+  "ed16b7112186fcee": "エージェントで見つかったサーバー",
+  "ac0e43322ffe0fa7": "表示するサーバーの取得元",
+  "7146ffd6532f52e0": ["T3 Code に追加済み。", ["agents"], " から。"],
+  "2df577e0378886e8": ["T3 Code が対応していない SSE を使っています。", ["agents"], " から。"],
+  "79f1be4f3baf28e9": [["agents"], " から。"],
+  "d7bf7c4fdd617190": "MCP サーバーを確認しています…",
+  "0b5843cf39b250c2": "MCP サーバーを確認できませんでした",
+  "91024f68f8908901": "MCP サーバーはありません",
+  "cdbde8a55afbeccc": "ここで追加するか、下のエージェントが使っているサーバーから追加してください。",
+  "ce3e67b64d87bb9c": "サインアウトしています…",
+  "b8754f7527d78d38": "エージェントは T3 Code から利用できなくなり、T3 Code はサインアウトします。",
+  "e1c877654d08f0ac": "エージェントは T3 Code から利用できなくなります。",
+  "e9527838e38b52d1": "設定でオフになっています。T3 Code はサインインを保持しています。",
+  "3c68f10b11e4853c": "設定でオフになっています。",
+  "17362e8085667426": "このマシンで動作し、エージェントが自分で起動します。",
+  "03e5beb5c9f04c32": "別のマシンへの暗号化されていない HTTP のため、T3 Code はサインイン情報を送りません。",
+  "473f599abfbde3ca": "サインイン済み。エージェントが使うには Labs → MCP ゲートウェイをオンにしてください。",
+  "541922f7002fad01": "ここでサインインするには Labs → MCP ゲートウェイをオンにしてください。",
+  "3813b5c58b2276b0": "サインイン済み。すべてのエージェントが T3 Code 経由で利用します。",
+  "b693502ec1a40dde": "OAuth でサインインします。一度サインインすれば、すべてのエージェントが利用できます。",
+  "42c76af5160f47ba": "サインインの有無を確認するために接続できませんでした。",
+  "eda816c2b93ad4bc": "ここで設定したヘッダーを使います。すべてのエージェントが利用できます。",
+  "881e38e7ede78c94": "サインインは不要です。すべてのエージェントが利用できます。",
+  "a50daba49bf3deeb": "エージェントが自身の設定から読み込むサーバーです。T3 Code に追加すると、T3 Code が保持する 1 回のサインインで、すべてのエージェントが利用できます。エージェント自身の設定は変わりません。",
+  "7d15dc75ec276b91": "エージェントの設定を読み込んでいます…",
+  "14f96c8b70800339": "エージェントの設定を読み込めませんでした",
+  "afa0931235ed3081": "MCP サーバーが見つかりません",
+  "4002187b09b9de57": "Claude、Codex、Grok Build、Kiro、Antigravity、fx のいずれの設定にもサーバーがありません。",
+  "3a47c1420ef44a91": "すべてのエージェント",
+  "11d647aba8edc375": "T3 Code に追加",
   "885c3f0f158e54e3": "システムの等幅フォント",
   "fcb3d30a4941a9ff": "インターフェイスのフォントをデフォルトにリセット",
   "cd06083d34011f56": "コードブロックとターミナル以外のすべて。",
@@ -19820,6 +20193,7 @@
   "057b5e3a90013be0": "差分とプルリクエスト",
   "6cc80e231e32f6d3": "キーボードショートカット",
   "c1d65ff684515b18": "スケジュールタスク",
+  "6d094f19f872ffda": "ツール",
   "d539069ef50b4453": "ソース管理と Issue",
   "e3c934558953f8ae": "共有とアクセス",
   "cb42df13dee0dc91": "シークレット",
@@ -19886,6 +20260,7 @@
   "250a9fc4b7e8bbda": "ベータ ワークフロー 永続 実行 自動化 ステップ スケジュール webhook フォルダー beta workflow",
   "ad9c3407cab83d7a": "ワークフロー 履歴 保持 削除 古い スキップ 実行 webhook workflow history retention skipped runs",
   "7e4e0b984dd8e00d": "ベータ Tab 補完 次のメッセージを予測 Claude Codex ゴーストテキスト autocomplete",
+  "68cb5aca87d53d1d": "ベータ mcp サーバー ゲートウェイ サインイン oauth トークン claude codex コネクタ プロキシ",
   "6c09c8eca7fa5da8": "Simlock デバイスホスト (アルファ版)",
   "f64cfb78d6194173": "ベータ アルファ simlock callstack シミュレーター エミュレーター iOS Android プール リース ゲートウェイ simulator",
   "53893f6abff70b43": "ベータ 高速 ワークツリー チェックアウト クローン APFS コピーオンライト キャッシュ macOS 速度 fast worktree",
@@ -19966,12 +20341,16 @@
   "6cd876a197a18762": "キャプチャの点滅",
   "5984818f07f6decd": "キャプチャのアニメーション",
   "7d8c4fc69eb08bd8": "エージェント CLI Codex Claude Cursor Grok fx Kiro OpenCode Antigravity Google サインイン サインアウト インストール サブスクリプション インスタンス 認証 API キー モデル 構成 バイナリ パス 構成ディレクトリ CODEX_HOME シャドウホーム エンドポイント 引数 環境変数 表示名 アクセントカラー カスタム お気に入り 非表示 自動圧縮 ネイティブセッション インポート 再開 agents",
+  "66b5a20ff87bbfd0": "Account pools",
+  "beb0c656343b4f87": "load balance load balancing failover multiple accounts pool usage limit quota rotate switch claude codex",
   "c7d523a8080278d1": "使用量のプロバイダー",
   "5adabd515ad931c3": "使用量 ソース CLIProxyAPI CLI プロキシ ハブ クォータ サブスクリプション 上限 管理キー 追加 削除 usage sources",
   "9064800223f7e641": "テキスト生成",
   "4789486105d5b4aa": "モデル API APIキー OpenAI OpenRouter Anthropic Ollama LM Studio カスタム エンドポイント ベース URL スレッドタイトル コミットメッセージ model api",
   "ba742ef27be1950e": "ヘルスチェックの間隔",
   "17705d2a5c2f4986": "更新 可用性 バージョン 認証状態 モデル バックグラウンド プローブ 秒 オフ refresh",
+  "d0a704131bf21945": "ツール tools mcp サーバー 追加 編集 削除 サインイン サインアウト oauth ゲートウェイ コネクタ トークン 取り消し",
+  "152ac21fae301582": "インポート 取り込み mcp サーバー claude codex grok cursor kiro antigravity 設定",
   "9218dce2812c9f0d": "許可 無効 有効 開く 操作 プレビュー ツール セッション プロジェクト 上書き preview",
   "81aca3de1b2118ca": "デバイス ホスト SSH リモート Mac mini ID キー 接続 EAS Expo クラウド simlock プール ゲートウェイ ローカル シミュレーター device hosts",
   "13af20be1cca2a7e": "エージェントによるデバイスの使用",
@@ -20097,6 +20476,12 @@
   "a294d1740aa48375": "ショートカットを押してください…",
   "9648647691fbd9e4": "ショートカットを変更",
   "5d79960ab601b701": "ショートカットを選択",
+  "33e33e836529ad8a": "Enter a tag name.",
+  "3a5e82d6f542bfb6": "e.g. waiting on review",
+  "c5757f1eaada0f60": "New tag",
+  "a3b32c9332dfc652": "Tags show on the thread's row in the sidebar.",
+  "5573084554b3df7b": "Tag",
+  "d7bb666312ad1a69": "Add tag",
   "2fbd421139ce3c29": "戻る",
   "c4828c33d09ed09c": "進む",
   "18600b36873c0a35": "T3 Code ホーム",
@@ -20111,6 +20496,30 @@
   ],
   "edb38fdc9f7c97fa": "未送信の下書き",
   "90a349d827d1dcf5": "下書きを破棄",
+  "a3e2e8862c3f10e6": "Any",
+  "8116f33106e0b1f4": "Removed machine",
+  "f90f0350d232b28f": "Filter threads",
+  "95d038a094cbac06": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Filter threads, ", ["count"], " filter on"],
+        "other": ["Filter threads, ", ["count"], " filters on"]
+      }
+    ]
+  ],
+  "5997f58d33d3689c": "Filter by…",
+  "c713092990f5c535": "Filter by project, tag, status, pull request, pin or machine",
+  "ff6993dd0b204868": "Project…",
+  "584ff7babdf4c796": "Tag…",
+  "aa2cef02fa5b9b59": "Search tags",
+  "b5ebc8f13524586f": "No matching filters",
+  "103d6134810b39e0": "No tags yet. Right-click a thread to tag it.",
+  "204167c06dc9fb6e": "Status",
+  "ecb840de2fc249ba": "Pull request",
+  "b67dfd6af7548dc9": "Pinned",
+  "3fe9728594a7340c": "Clear filters",
   "849be05c37ee95a4": "フォルダーのドロップにはデスクトップアプリが必要です",
   "02851d34961b46f1": "ブラウザーはフォルダーのパスを共有しません。「プロジェクトを追加」でフォルダーを選択してください。",
   "559c03ba240f117f": "このコンピューターのサーバーはまだ接続されていません",
@@ -20152,6 +20561,9 @@
   "ed6d7d499e49f776": "、作業中",
   "e2d530b6975f1016": "プロバイダーの更新通知を閉じる",
   "3cef7762c22f5fb1": "プロバイダーのステータスが変わるまで非表示",
+  "4fd7122fbf5b6e4c": ["Sort threads: ", ["sort"], ", grouped by ", ["grouping"]],
+  "b5571b7fb67329f3": "Sort threads by",
+  "83738c6520ef6dcb": "Group by",
   "689aaab6a2ebc383": ["新しいスレッド (", ["shortcut"], ")"],
   "ec7b0cdfbad3781b": "最近の検索",
   "864ca44018ff0359": "検索履歴を消去",
@@ -20405,6 +20817,12 @@
   "3d9a2f6b9c114039": "プロバイダー",
   "f4baf8deafbb227d": "スキップ",
   "f938bb483eb3d189": "最後に再起動",
+  "3607c6f27a9e14d7": ["Tags (", ["count"], ")"],
+  "0cbda69524add136": [["tag"], " (", ["have"], " of ", ["count"], ")"],
+  "806f199a0d69934f": "No tag",
+  "6757f022c879a31e": "Could not tag thread",
+  "79585f7f222e2ea3": "Could not remove tag",
+  "ddc68c37f5d5da22": "Could not tag threads",
   "c7a96a282279387e": "そのマシンで T3 Code を更新してください",
   "4a537961b4c9ed6d": "未接続",
   "b65827a0bb2842d9": "手動での更新が必要",
@@ -20716,6 +21134,7 @@
   "41f3328940bf1211": ["アカウント ", ["initials"]],
   "21fbd82ecb2862c7": "プラン",
   "542b6cc324265cb6": "経由",
+  "de4e2650162e7a36": "Signed in on",
   "b542cf2e60ab1a0a": "残り",
   "d842db45f35ec58e": "リセット",
   "e686e0ac1986b577": "均等なペース",
@@ -20727,6 +21146,7 @@
   "a8a79aa2f38c0d46": "セグメント",
   "6bbf019322d4310a": "上限 $0",
   "809a44f7d19a7a67": "使用量を管理",
+  "2a756276fa9be701": "One login, one quota: these instances share this limit.",
   "a00e74aaa421c524": "残り",
   "79dc57b3b1a40f91": [
     {
@@ -21527,204 +21947,5 @@
   "8a7fde7c3ead39fc": "レビューガイドの準備ができました",
   "6d7f7e9d1c304fbf": "レビューガイドの作成に失敗しました",
   "3c0251c48f1b09b1": "ガイドを開く",
-  "f105ebba00bd4f07": "レビューガイドを開始できませんでした",
-  "4674823505f89562": "エージェントは T3 Code を経由して HTTP MCP サーバーに接続します。T3 Code がサインインを行い、その情報をエージェントの設定に含めません。他の場所でサインインしたサーバーは、ここで改めてサインインします。開いているスレッドは、エージェントの再起動時に切り替わります。",
-  "889c35cc22f62748": "MCP ゲートウェイ",
-  "68cb5aca87d53d1d": "ベータ mcp サーバー ゲートウェイ サインイン oauth トークン claude codex コネクタ プロキシ",
-  "f0636125267e255b": ["サインアウトできませんでした: ", ["server"]],
-  "7f29049c25857579": ["サインアウトしました: ", ["server"]],
-  "3945df5ce3096fc9": ["サインアウト: ", ["server"]],
-  "d7bf7c4fdd617190": "MCP サーバーを確認しています…",
-  "0b5843cf39b250c2": "MCP サーバーを確認できませんでした",
-  "91024f68f8908901": "MCP サーバーはありません",
-  "ce3e67b64d87bb9c": "サインアウトしています…",
-  "17362e8085667426": "このマシンで動作し、エージェントが自分で起動します。",
-  "03e5beb5c9f04c32": "別のマシンへの暗号化されていない HTTP のため、T3 Code はサインイン情報を送りません。",
-  "473f599abfbde3ca": "サインイン済み。エージェントが使うには Labs → MCP ゲートウェイをオンにしてください。",
-  "541922f7002fad01": "ここでサインインするには Labs → MCP ゲートウェイをオンにしてください。",
-  "6d094f19f872ffda": "ツール",
-  "e9527838e38b52d1": "設定でオフになっています。T3 Code はサインインを保持しています。",
-  "3c68f10b11e4853c": "設定でオフになっています。",
-  "46d479d1b152442f": [["server"], " を保存しました"],
-  "d4a54e392cc7b9aa": [["server"], " を追加しました"],
-  "f59c4eab59b5c8dd": "MCP サーバーを追加",
-  "d3262164682ff1f5": [["server"], " を編集"],
-  "66436082d2f0231b": [["server"], " を T3 Code に追加"],
-  "8c7e8e15a62e2dea": "T3 Code の接続方法",
-  "a09e9567c6f08d66": ["T3 Code はこれらの設定を引き継ぎません: ", ["settings"], "。"],
-  "be21b2f58d2e4c60": "ヘッダー名",
-  "1894118c5ac15892": "変数名",
-  "e97d4e7821636f8b": "保存済み。入力すると置き換わります。",
-  "3bcdb4aa83c99ebf": "値",
-  "427ae6ae4b00ea39": ["ヘッダー ", ["name"], " の値"],
-  "9d81377ebcc1ad8c": [["name"], " の値"],
-  "305dbd9eab931373": "ヘッダーを削除",
-  "a8f1086a51ee475d": "変数を削除",
-  "6c0859dc1af3b156": "すべてのエージェントが T3 Code から利用します。エージェント自身の設定は変わりません。",
-  "c6441dec648218e1": "この環境のすべてのエージェントが利用します。",
-  "dc634d8a4725cea7": "URL",
-  "4b38d6d240fa28ea": "引数（1 行に 1 つ）",
-  "6447d18e36447191": "ヘッダー",
-  "9cdd790f59a62a8e": "環境変数",
-  "c9ecf66bcd100d79": "ヘッダーを追加",
-  "51084dc8b78ed141": [
-    {
-      "t": "code",
-      "i": 1,
-      "c": "${NAME}"
-    },
-    " と書くと、ここに保存せずに環境の変数から値を読み取ります。"
-  ],
-  "27b44316eab62b46": "サーバーを追加",
-  "47ad995f980033f7": "T3 Code にはこの名前のサーバーがすでにあります。",
-  "d5ae1220fef464ca": "小文字、数字、- と _ を使い、先頭は文字にしてください。",
-  "b8f689eb90bde889": "サーバーを起動するコマンドを入力してください。",
-  "5997d8db800cf069": "サーバーの URL を入力してください。",
-  "eed34bc76fe74838": "http:// または https:// の URL を入力してください。",
-  "c2ac0eee8da337ef": "空白を含まない名前を付けてください。",
-  "25a4a012dd886310": "この名前は上ですでに使われています。",
-  "00d8e3b4b0df9b81": "値を入力するか、削除してください。",
-  "5528dc2da8d80128": "シークレット",
-  "66029954dc3532cb": "MCP サーバー",
-  "ed16b7112186fcee": "エージェントで見つかったサーバー",
-  "50c4ca8304c74866": [["server"], " を削除できませんでした"],
-  "e63d54d19bfab6c5": [["server"], " を削除しました"],
-  "4f9386d0bebc066a": [["server"], " のその他の操作"],
-  "68175de4e6df4d1d": [["server"], " を削除しますか？"],
-  "7146ffd6532f52e0": ["T3 Code に追加済み。", ["agents"], " から。"],
-  "2df577e0378886e8": ["T3 Code が対応していない SSE を使っています。", ["agents"], " から。"],
-  "79f1be4f3baf28e9": [["agents"], " から。"],
-  "cdbde8a55afbeccc": "ここで追加するか、下のエージェントが使っているサーバーから追加してください。",
-  "b8754f7527d78d38": "エージェントは T3 Code から利用できなくなり、T3 Code はサインアウトします。",
-  "e1c877654d08f0ac": "エージェントは T3 Code から利用できなくなります。",
-  "7d15dc75ec276b91": "エージェントの設定を読み込んでいます…",
-  "14f96c8b70800339": "エージェントの設定を読み込めませんでした",
-  "afa0931235ed3081": "MCP サーバーが見つかりません",
-  "4002187b09b9de57": "Claude、Codex、Grok Build、Kiro、Antigravity、fx のいずれの設定にもサーバーがありません。",
-  "11d647aba8edc375": "T3 Code に追加",
-  "d0a704131bf21945": "ツール tools mcp サーバー 追加 編集 削除 サインイン サインアウト oauth ゲートウェイ コネクタ トークン 取り消し",
-  "152ac21fae301582": "インポート 取り込み mcp サーバー claude codex grok cursor kiro antigravity 設定",
-  "ca1bdac0c5379462": [["server"], " を再確認"],
-  "3813b5c58b2276b0": "サインイン済み。すべてのエージェントが T3 Code 経由で利用します。",
-  "b693502ec1a40dde": "OAuth でサインインします。一度サインインすれば、すべてのエージェントが利用できます。",
-  "42c76af5160f47ba": "サインインの有無を確認するために接続できませんでした。",
-  "eda816c2b93ad4bc": "ここで設定したヘッダーを使います。すべてのエージェントが利用できます。",
-  "881e38e7ede78c94": "サインインは不要です。すべてのエージェントが利用できます。",
-  "29dd981bf838aad1": "クライアントにある場合のみ",
-  "43c1f0f9ff920a00": "クライアント ID",
-  "c684ff9c409fc8c0": "クライアントシークレット",
-  "2645be659a9140fb": "発行者（サーバー自身と異なる場合）",
-  "7cdd2d273988c65d": "トークンエンドポイント（発行者のアドレスと異なる場合）",
-  "7c9b0b2119661b39": "登録したクライアント ID を入力してください。",
-  "b9c4c7d3dfe7987e": "クライアント登録",
-  "8bc4b2121710b2ea": "クライアント登録",
-  "5f35cdb6701a255d": "自動",
-  "503855211a14e0ae": "手動",
-  "f119b08bc6441449": "Google など、T3 Code によるクライアント登録を許可しないサーバー向けに、サーバーで登録したクライアントを使います。",
-  "86e96d05466345ab": "サーバーが OAuth でサインインし、許可している場合、T3 Code が自動でクライアントを登録します。",
-  "ac0e43322ffe0fa7": "表示するサーバーの取得元",
-  "a50daba49bf3deeb": "エージェントが自身の設定から読み込むサーバーです。T3 Code に追加すると、T3 Code が保持する 1 回のサインインで、すべてのエージェントが利用できます。エージェント自身の設定は変わりません。",
-  "3a47c1420ef44a91": "すべてのエージェント",
-  "40444c5493b45927": "エージェントがこのサーバーを使うにはサインインが必要です。ブラウザでサインインを完了してください。",
-  "f52e87345a345e4a": [["server"], " は T3 Code でのサインインが必要です"],
-  "8c543c73a3b7c3f5": "MCP サーバーを削除",
-  "97c5edf5963a188d": "MCP サーバーを一覧表示",
-  "aef5df95b3f3c660": [
-    [
-      "count",
-      "plural",
-      {
-        "other": ["MCP サーバーを ", ["count"], " 回確認しました"]
-      }
-    ]
-  ],
-  "51963f5d0bd9ccdf": [
-    [
-      "status",
-      "select",
-      {
-        "completed": "MCP サーバーを一覧表示しました",
-        "declined": "MCP サーバーの一覧表示は拒否されました",
-        "failed": "MCP サーバーを一覧表示できませんでした",
-        "inProgress": "MCP サーバーを一覧表示しています",
-        "other": "MCP サーバーを一覧表示しています",
-        "stopped": "MCP サーバーの一覧表示を中止しました"
-      }
-    ]
-  ],
-  "b4bd920198f2446f": [
-    [
-      "count",
-      "plural",
-      {
-        "other": ["MCP サーバーを ", ["count"], " 件削除しました"]
-      }
-    ]
-  ],
-  "eb9a5eca00ab1289": "MCP サーバーを設定",
-  "e6cda34a73899236": [
-    [
-      "status",
-      "select",
-      {
-        "completed": "MCP サーバーを設定しました",
-        "declined": "MCP サーバーの設定は拒否されました",
-        "failed": "MCP サーバーを設定できませんでした",
-        "inProgress": "MCP サーバーを設定しています",
-        "other": "MCP サーバーを設定しています",
-        "stopped": "MCP サーバーの設定を中止しました"
-      }
-    ]
-  ],
-  "e9b9f9db57cc859f": [
-    [
-      "count",
-      "plural",
-      {
-        "other": ["MCP サーバーを ", ["count"], " 件設定しました"]
-      }
-    ]
-  ],
-  "5ab61492f25b40ff": [
-    [
-      "status",
-      "select",
-      {
-        "completed": "MCP サーバーを削除しました",
-        "declined": "MCP サーバーの削除は拒否されました",
-        "failed": "MCP サーバーを削除できませんでした",
-        "inProgress": "MCP サーバーを削除しています",
-        "other": "MCP サーバーを削除しています",
-        "stopped": "MCP サーバーの削除を中止しました"
-      }
-    ]
-  ],
-  "f80b4b6d124f8863": [
-    [
-      "count",
-      "plural",
-      {
-        "other": ["MCP サーバー ", ["count"], " 件の設定を試みました"]
-      }
-    ]
-  ],
-  "b9a1b086b2f18ed6": [
-    [
-      "count",
-      "plural",
-      {
-        "other": ["MCP サーバー ", ["count"], " 件の削除を試みました"]
-      }
-    ]
-  ],
-  "888e374f90f72c5c": [
-    [
-      "count",
-      "plural",
-      {
-        "other": ["MCP サーバーの確認を ", ["count"], " 回試みました"]
-      }
-    ]
-  ],
-  "4ffc7bec32e0b867": ["ナビゲーション項目: ", ["total"], " 個中 ", ["enabled"], " 個がオン"]
+  "f105ebba00bd4f07": "レビューガイドを開始できませんでした"
 }
