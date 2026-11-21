@@ -5,10 +5,11 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeStream from "node:stream";
 import * as NodeURL from "node:url";
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import { expect } from "vite-plus/test";
+import { TRIAGE_ENABLED } from "../triage/triageOff.ts"; // fork: see FORK.md.
 import { matchAgentAnswer, pickAgent } from "./triage.ts";
 
 const cliPath = NodeURL.fileURLToPath(new URL("../bin.ts", import.meta.url));
@@ -65,35 +66,38 @@ async function fixture(commands: ReadonlyArray<string>) {
   };
 }
 
-it.live.each([
-  { commands: ["agy"], agent: undefined, command: "agy", model: undefined },
-  { commands: ["agy", "codex"], agent: "codex", command: "codex", model: "test-model" },
-])(
-  "launches $command with the triage prompt (agent=$agent, model=$model)",
-  ({ commands, agent, command, model }) =>
-    Effect.promise(async () => {
-      await using setup = await fixture(commands);
-      const result = await setup.run([
-        ...(agent === undefined ? [] : ["--agent", agent]),
-        ...(model === undefined ? [] : ["--model", model]),
-      ]);
-      expect(result.code, result.stdout + result.stderr).toBe(0);
-      const launch = JSON.parse(await NodeFSP.readFile(setup.record, "utf8")) as {
-        command: string;
-        args: string[];
-        cwd: string;
-      };
-      expect(launch.command).toBe(command);
-      expect(launch.args.slice(0, -1)).toEqual([
-        ...(model === undefined ? [] : ["--model", model]),
-        ...(command === "agy" ? ["--prompt-interactive"] : []),
-      ]);
-      expect(launch.args.at(-1)).toContain(NodePath.join(launch.cwd, "triage-playbook.md"));
-      expect(
-        await NodeFSP.readFile(NodePath.join(launch.cwd, "triage-playbook.md"), "utf8"),
-      ).toContain("context.md");
-    }),
-);
+// fork: `t3 triage` is off, so it launches no agent. See FORK.md.
+describe.skipIf(!TRIAGE_ENABLED)("t3 triage", () => {
+  it.live.each([
+    { commands: ["agy"], agent: undefined, command: "agy", model: undefined },
+    { commands: ["agy", "codex"], agent: "codex", command: "codex", model: "test-model" },
+  ])(
+    "launches $command with the triage prompt (agent=$agent, model=$model)",
+    ({ commands, agent, command, model }) =>
+      Effect.promise(async () => {
+        await using setup = await fixture(commands);
+        const result = await setup.run([
+          ...(agent === undefined ? [] : ["--agent", agent]),
+          ...(model === undefined ? [] : ["--model", model]),
+        ]);
+        expect(result.code, result.stdout + result.stderr).toBe(0);
+        const launch = JSON.parse(await NodeFSP.readFile(setup.record, "utf8")) as {
+          command: string;
+          args: string[];
+          cwd: string;
+        };
+        expect(launch.command).toBe(command);
+        expect(launch.args.slice(0, -1)).toEqual([
+          ...(model === undefined ? [] : ["--model", model]),
+          ...(command === "agy" ? ["--prompt-interactive"] : []),
+        ]);
+        expect(launch.args.at(-1)).toContain(NodePath.join(launch.cwd, "triage-playbook.md"));
+        expect(
+          await NodeFSP.readFile(NodePath.join(launch.cwd, "triage-playbook.md"), "utf8"),
+        ).toContain("context.md");
+      }),
+  );
+});
 
 it.each([
   { answer: "2", picked: "codex" },
