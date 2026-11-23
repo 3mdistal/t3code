@@ -50,6 +50,7 @@ import * as SecretRequests from "../../secrets/SecretRequests.ts";
 import * as RemoteDelegation from "../../peer/RemoteDelegation.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import { ThreadTagNames } from "../../threadTags/ThreadTagNames.ts"; // fork: thread tags, see FORK.md.
 import * as McpHttpServer from "../McpHttpServer.ts";
 import * as McpInvocationContext from "../McpInvocationContext.ts";
 import * as McpToolAccessTestkit from "../McpToolAccess.testkit.ts";
@@ -84,7 +85,7 @@ const layerThreadToolkit = McpHttpServer.layerThreadToolkit.pipe(
   Layer.provide(
     Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
   ),
-  Layer.provide(ServerSettings.layerTest()), // fork: thread tags, see FORK.md.
+  Layer.provide(Layer.mock(ThreadTagNames)({})), // fork: thread tags, see FORK.md.
 );
 
 const threadId = ThreadId.make("mcp-core-thread");
