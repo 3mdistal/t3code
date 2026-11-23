@@ -81,6 +81,7 @@ import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as HostResources from "../resourceTelemetry/HostResources.ts";
 import * as NativeTelemetryClient from "../resourceTelemetry/NativeTelemetryClient.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as ThreadTagNames from "../threadTags/ThreadTagNames.ts"; // fork: thread tags, see FORK.md.
 import * as SourceControlBuiltInDrivers from "../sourceControl/builtInDrivers.ts";
 import * as ServerSourceControlHost from "../sourceControl/ServerSourceControlHost.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
@@ -305,6 +306,7 @@ const layerPeersAndHandoff = Layer.mergeAll(
 ).pipe(Layer.provideMerge(layerPeerForwarding));
 
 const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
+  Layer.provide(ThreadTagNames.layer), // fork: thread tags, see FORK.md.
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
   Layer.provide(PullRequestSyncReactor.layer),
   Layer.provide(layerPeersAndHandoff),

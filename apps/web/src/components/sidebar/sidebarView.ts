@@ -8,13 +8,12 @@ import {
 } from "@t3tools/client-runtime/state/thread-status";
 import { hasAnyThreadTag } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import { msg } from "gt-react";
+// fork: upstream's runtime m is gone; the fork's copy is English in every locale.
+import { msg, mSource as m } from "gt-react";
 
 import { readLocalStorageValue, useLocalStorage } from "~/hooks/useLocalStorage";
-import { m, type MessageResolver } from "~/i18n/messages";
+import type { MessageResolver } from "~/i18n/messages";
 import { resolveThreadLastVisitedAt } from "../Sidebar.logic";
-
-export const NO_TAGS: ReadonlyArray<string> = [];
 
 export const SIDEBAR_STATUS_FILTERS = [
   "needs-you",
@@ -147,6 +146,8 @@ export function sidebarStatusFilterOf(status: ThreadListStatus): SidebarStatusFi
   switch (status) {
     case "approval":
     case "input":
+    // Upstream v0.1.17's work waiting on you.
+    case "action":
     case "request":
     case "limited":
       return "needs-you";
@@ -210,7 +211,7 @@ export function matchesSidebarViewFilters(
   view: SidebarView,
   facts: SidebarViewThreadFacts,
 ): boolean {
-  if (view.tags.length > 0 && !hasAnyThreadTag(facts.tags, view.tags)) return false;
+  if (view.tags.length > 0 && !hasAnyThreadTag(facts.tags, view.tags, "picked")) return false;
   if (view.statuses.length > 0 && !view.statuses.includes(facts.status)) return false;
   if (view.pinned.length > 0 && !view.pinned.includes(facts.pinned ? "pinned" : "not-pinned")) {
     return false;

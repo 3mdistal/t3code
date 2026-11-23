@@ -65,6 +65,7 @@ import * as Scheduler from "../src/scheduling/Scheduler.ts";
 import * as SecretRequests from "../src/secrets/SecretRequests.ts";
 import * as SecretResolver from "../src/secrets/SecretResolver.ts";
 import * as ServerSettings from "../src/serverSettings.ts";
+import * as ThreadTagNames from "../src/threadTags/ThreadTagNames.ts"; // fork: thread tags, see FORK.md.
 import * as SourceControlBuiltInDrivers from "../src/sourceControl/builtInDrivers.ts";
 import * as SourceControlProviderRegistry from "../src/sourceControl/SourceControlProviderRegistry.ts";
 import * as SourceControlRepositoryService from "../src/sourceControl/SourceControlRepositoryService.ts";
@@ -254,6 +255,7 @@ export const makeMcpTestBaseLayer = (options?: {
     layerBase,
     layerAdapters,
     ...(options?.providerRegistry === undefined ? [] : [options.providerRegistry]),
+    ThreadTagNames.layer.pipe(Layer.provide(layerDatabase)), // fork: thread tags, see FORK.md.
   );
 };
 

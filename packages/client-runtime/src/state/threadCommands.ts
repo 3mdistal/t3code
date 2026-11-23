@@ -53,6 +53,7 @@ import {
   reorderPinnedThread,
   reorderActiveThread,
   setThreadAutoSettle,
+  setThreadTag, // fork: thread tags, see FORK.md.
   settleThread,
   snoozeThread,
   startThreadTurn,
@@ -260,6 +261,7 @@ export function createThreadEnvironmentAtoms<R, E>(
     unpin: threadCommand("unpin", unpinThread),
     reorderPin: threadCommand("reorder-pin", reorderPinnedThread),
     setAutoSettle: threadCommand("set-auto-settle", setThreadAutoSettle),
+    setTag: threadCommand("set-tag", setThreadTag), // fork: thread tags, see FORK.md.
     reorderActive: threadCommand("reorder-active", reorderActiveThread),
     visit: threadCommand("visit", visitThread),
     markUnread: threadCommand("mark-unread", markThreadUnread),
