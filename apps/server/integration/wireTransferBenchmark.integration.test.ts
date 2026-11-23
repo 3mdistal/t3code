@@ -198,6 +198,7 @@ import * as StorageCleanup from "../src/storageCleanup.ts";
 import * as AnalyticsService from "../src/telemetry/AnalyticsService.ts";
 import * as TerminalManager from "../src/terminal/Manager.ts";
 import * as TextGenerators from "../src/textGeneration/TextGenerators.ts";
+import * as ThreadTagNames from "../src/threadTags/ThreadTagNames.ts"; // fork: thread tags, see FORK.md.
 import * as TriageService from "../src/triage/TriageService.ts";
 import * as UsageLimitSources from "../src/usage/UsageLimitSources.ts";
 import * as UsageService from "../src/usage/UsageService.ts";
@@ -1369,6 +1370,7 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
         Layer.mock(IssueService.IssueService)({}),
         Layer.mock(AgentMcpServers.AgentMcpServers)({}),
         Layer.mock(ThreadIssueService.ThreadIssueService)({}),
+        Layer.mock(ThreadTagNames.ThreadTagNames)({}), // fork: thread tags, see FORK.md.
         Layer.mock(IssueTrackerConnections.IssueTrackerConnections)({}),
         Layer.mock(PullRequestSyncReactor.PullRequestSyncReactor)({}),
         Layer.mock(RelayClient.RelayClient)({}),

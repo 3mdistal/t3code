@@ -160,6 +160,7 @@ export function useThreadActionMenu(input: {
     const groups = joinableGroups([thread]);
     // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
     const wasPoppedOut = isThreadPoppedOut(threadRef);
+    const tagMenu = readThreadTagMenu(thread); // fork: thread tags, see FORK.md.
     const items = buildThreadActionMenuItems({
       canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
       canTriage: threadTriagePermitted(threadRef.environmentId),
@@ -189,7 +190,7 @@ export function useThreadActionMenu(input: {
         threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
       canTurnIntoProject: canTurnThreadIntoProject(threadRef),
       ...(shortcutLabel ? { shortcutLabel } : {}),
-      tags: readThreadTagMenu(threadRef), // fork: thread tags, see FORK.md.
+      tags: tagMenu, // fork: thread tags, see FORK.md.
     });
     const run = async (action: ThreadActionMenuId) => {
       const api = readLocalApi();
@@ -206,7 +207,7 @@ export function useThreadActionMenu(input: {
         );
         return;
       }
-      if (handleThreadTagAction(threadRef, action)) return; // fork: thread tags, see FORK.md.
+      if (handleThreadTagAction({ threadRef, menu: tagMenu }, action)) return; // fork: thread tags, see FORK.md.
       if (action.startsWith("snooze:")) {
         const preset =
           action === "snooze:custom"
