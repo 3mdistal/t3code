@@ -15029,11 +15029,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             request.serverName === CLAUDE_T3_MCP_SERVER
               ? yield* mcpSessions.findApprovalRequest(context.input.threadId, request.message)
               : undefined;
-          // fork: Auto and Full access answer it themselves, as Codex's Full access does; see FORK.md.
+          // fork: Auto and Full access answer it themselves, as Codex's Full access does, unless
+          // Claude itself still asks (Plan, or Full access fallen back to Default); see FORK.md.
           // T3 Code's own request still waits for a person.
+          const activePermissionMode =
+            (yield* Ref.get(queryContext))?.permissionMode ?? context.queryPolicy.permissionMode;
           if (
             ownRequest === undefined &&
-            runtimeModeAnswersMcpApprovals(context.input.runtimePolicy.runtimeMode)
+            runtimeModeAnswersMcpApprovals(context.input.runtimePolicy.runtimeMode) &&
+            (activePermissionMode === "auto" || activePermissionMode === "bypassPermissions")
           ) {
             return acceptance;
           }

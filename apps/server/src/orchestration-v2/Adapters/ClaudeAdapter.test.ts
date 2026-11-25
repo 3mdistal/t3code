@@ -5221,6 +5221,20 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
         }).pipe(Effect.provide(layerAdapterTest)),
     );
 
+    // fork: Claude's own mode wins when it still asks people; see FORK.md.
+    it.effect.each(["plan", "default"] as const)(
+      "shows the card in Auto while Claude is in %s",
+      (permissionMode) =>
+        Effect.gen(function* () {
+          const h = yield* makeClaudeHarness();
+          yield* h.startTurn("Deploy web.", { runtimePolicy: { runtimeMode: "auto" } });
+          yield* h.claude.emitAndWait(F.status(null, { permissionMode }));
+          const answer = yield* h.claude.requestElicitation(approvalOnly).pipe(Effect.forkScoped);
+          assert.equal((yield* h.harness.awaitRequest(() => true)).kind, "mcp-elicitation");
+          assert.isUndefined(answer.pollUnsafe());
+        }).pipe(Effect.provide(layerAdapterTest)),
+    );
+
     it.effect("shows T3 Code's own recorded approval without server name and asks every time", () =>
       Effect.gen(function* () {
         const h = yield* makeClaudeHarness();
