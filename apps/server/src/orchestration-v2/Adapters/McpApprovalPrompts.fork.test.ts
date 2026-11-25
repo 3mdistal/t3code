@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { toMcpElicitationResponse } from "../../provider/CodexMcpElicitation.ts";
-import { claudeMcpElicitationAcceptance } from "./ClaudeAdapterV2.ts";
+import { claudeMcpElicitationAcceptance } from "./ClaudeAdapter.ts";
 import { runtimeModeAnswersMcpApprovals } from "./McpApprovalPrompts.ts";
 
 describe("MCP approval prompts", () => {
@@ -32,7 +32,7 @@ describe("MCP approval prompts", () => {
   };
 
   it("approve an Agent-Native action, for Claude and Codex alike", () => {
-    const approved = { action: "accept", content: { decision: "approve" } };
+    const approved = { action: "accept", content: { decision: "approve" } } as const;
     assert.deepEqual(claudeMcpElicitationAcceptance(agentNative), approved);
     assert.deepEqual(toMcpElicitationResponse(agentNative, "accept"), approved);
   });
