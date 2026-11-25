@@ -67,6 +67,7 @@ import { resolveProviderCompatibility } from "../../provider/providerCompatibili
 import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import { CODEX_DEFAULT_INSTANCE_ID, CODEX_DRIVER_KIND } from "./CodexAdapterSupport.ts";
 import * as CodexAdapter from "./CodexAdapter.ts";
+import { runtimeModeAnswersMcpApprovals } from "./McpApprovalPrompts.ts"; // fork: see FORK.md.
 import {
   codexRpcError,
   codexTransportError,
@@ -1219,13 +1220,15 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
   it.effect.each([
     { runtimeMode: "full-access" as const, turnIdKind: "present" as const },
     { runtimeMode: "auto-accept-edits" as const, turnIdKind: "null" as const },
+    // fork: Auto answers MCP approvals itself; see FORK.md.
+    { runtimeMode: "auto" as const, turnIdKind: "present" as const },
   ])(
     "handles MCP access approvals in $runtimeMode with a $turnIdKind turn id",
     ({ runtimeMode, turnIdKind }) =>
       Effect.gen(function* () {
         let reply: unknown;
         const { harness, thread } = yield* openCodexHarness({
-          scenario: `mcp-approval-${turnIdKind}`,
+          scenario: `mcp-approval-${runtimeMode}-${turnIdKind}`, // fork: see FORK.md.
           client: {
             onTurnStart: ({ threadId, turnId, controller }) =>
               Effect.gen(function* () {
@@ -1248,7 +1251,8 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         const turn = yield* thread.startTurn("Read the dashboard in Chrome.", {
           runtimePolicy: { runtimeMode },
         });
-        if (runtimeMode === "full-access") {
+        if (runtimeModeAnswersMcpApprovals(runtimeMode)) {
+          // fork: Auto answers too; see FORK.md.
           const terminal = yield* turn.awaitTerminal();
           assert.equal(terminal.status, "completed");
           assert.isEmpty(harness.requests());

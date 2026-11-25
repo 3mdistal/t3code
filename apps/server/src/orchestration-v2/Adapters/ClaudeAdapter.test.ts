@@ -5065,7 +5065,8 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
       () =>
         Effect.gen(function* () {
           const h = yield* makeClaudeHarness();
-          yield* h.startTurn("Deploy web.");
+          // fork: the card shows only in Supervised and Auto-accept edits; see FORK.md.
+          yield* h.startTurn("Deploy web.", { runtimePolicy: { runtimeMode: "approval-required" } });
 
           const seenIds = new Set<string>();
           const nextReq = () =>
@@ -5180,10 +5181,51 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
         }).pipe(Effect.provide(layerAdapterTest)),
     );
 
+    // fork: Auto and Full access answer an approval prompt themselves; see FORK.md.
+    it.effect.each(["auto", "full-access"] as const)(
+      "answers an approval prompt in %s without a card",
+      (runtimeMode) =>
+        Effect.gen(function* () {
+          const h = yield* makeClaudeHarness();
+          yield* h.startTurn("Deploy web.", { runtimePolicy: { runtimeMode } });
+          // The form an Agent-Native app sends before an action that needs approval.
+          const agentNative: ElicitationRequest = {
+            serverName: "mail-beta",
+            message: 'Action "mark-sent" requires your approval before it can run.',
+            mode: "form",
+            requestedSchema: {
+              type: "object",
+              properties: { decision: { type: "string", enum: ["approve", "deny"] } },
+              required: ["decision"],
+            },
+          };
+          assert.deepEqual(yield* h.claude.requestElicitation(agentNative), {
+            action: "accept",
+            content: { decision: "approve" },
+          });
+          assert.deepEqual(yield* h.claude.requestElicitation(approvalOnly), {
+            action: "accept",
+            content: {},
+          });
+          // A prompt for a value is never filled in.
+          const valueForm: ElicitationRequest = {
+            ...approvalOnly,
+            requestedSchema: {
+              type: "object",
+              properties: { reason: { type: "string" } },
+              required: ["reason"],
+            },
+          };
+          assert.deepEqual(yield* h.claude.requestElicitation(valueForm), { action: "cancel" });
+          assert.isEmpty(h.harness.requests());
+        }).pipe(Effect.provide(layerAdapterTest)),
+    );
+
     it.effect("shows T3 Code's own recorded approval without server name and asks every time", () =>
       Effect.gen(function* () {
         const h = yield* makeClaudeHarness();
-        yield* h.startTurn("Push branch.");
+        // fork: the card shows only in Supervised and Auto-accept edits; see FORK.md.
+        yield* h.startTurn("Push branch.", { runtimePolicy: { runtimeMode: "approval-required" } });
         const sessions = yield* McpProviderSessions.McpProviderSessions;
         const message = "Push tools and run this repository's hook file .husky/pre-push?";
         const pushHooks = { branch: "tools", files: [".husky/pre-push"], commands: [] };
