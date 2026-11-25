@@ -110,6 +110,7 @@ import {
   codexReviewedFullAccessThreadConfig,
   codexUnreviewedMcpServers,
 } from "./CodexReviewedFullAccess.ts";
+import { runtimeModeAnswersMcpApprovals } from "./McpApprovalPrompts.ts"; // fork: see FORK.md.
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -6940,9 +6941,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               : undefined;
             // T3 Code asks only when a person has to answer, so its own request is never
             // answered here: a turn's runtime mode alone does not say the thread is in Full access.
+            // fork: Auto answers the rest too; see FORK.md.
             if (
               ownRequest === undefined &&
-              context.input.runtimePolicy.runtimeMode === "full-access"
+              runtimeModeAnswersMcpApprovals(context.input.runtimePolicy.runtimeMode)
             ) {
               return acceptance;
             }
