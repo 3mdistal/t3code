@@ -11,6 +11,7 @@ import { claudeTaskOutputRoot, tailClaudeTaskOutput } from "./ClaudeTaskOutputTa
 import { isClaudeTranscriptMissing } from "./ClaudeLostSession.ts";
 import { makeClaudeWakeOwnership, claudeWakeTaskIds } from "./ClaudeWakeOwnership.ts"; // fork: see FORK.md.
 import { makeClaudeRuntimeRequests, offerClaudeSteer } from "./ClaudeRuntimeRequests.ts"; // fork: see FORK.md.
+import { runtimeModeAnswersMcpApprovals } from "./McpApprovalPrompts.ts"; // fork: see FORK.md.
 import {
   dynamicToolTitle,
   formatReadToolLabel,
@@ -14587,6 +14588,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             request.serverName === CLAUDE_T3_MCP_SERVER
               ? yield* mcpSessions.findApprovalRequest(context.input.threadId, request.message)
               : undefined;
+          // fork: Auto and Full access answer it themselves, as Codex's Full access does; see FORK.md.
+          // T3 Code's own request still waits for a person.
+          if (
+            ownRequest === undefined &&
+            runtimeModeAnswersMcpApprovals(context.input.runtimePolicy.runtimeMode)
+          ) {
+            return acceptance;
+          }
           const grantKey = `${request.serverName}\u0000${request.message}`;
           // T3 Code asks only when a person has to answer, so its own request is never answered
           // from an earlier answer and offers none to remember.
