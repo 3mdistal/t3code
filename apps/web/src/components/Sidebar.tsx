@@ -1075,7 +1075,6 @@ function useSidebarLookups(excludedEnvironmentIds: ReadonlySet<EnvironmentId>) {
   return {
     environments,
     projects,
-    environments,
     serverConfigs,
     projectGroups,
     environmentLabelById,
@@ -1143,7 +1142,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const {
     environments,
     projects,
-    environments,
     serverConfigs,
     projectGroups,
     environmentLabelById,
@@ -4136,6 +4134,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         event.preventDefault();
                         openProjectSettings(project);
                       }}
+                      onAddProject={openAddProjectCommandPalette}
                       tags={sidebarFilterFacets.tags}
                       statuses={sidebarFilterFacets.statuses}
                       pinned={sidebarFilterFacets.pinned}
