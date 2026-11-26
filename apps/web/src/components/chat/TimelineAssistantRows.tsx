@@ -31,6 +31,8 @@ import { useV2ItemSupport } from "../../state/v2ItemSupport";
 import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
 import { MESSAGE_HEADING_LEVEL, MessageAuthorHeading } from "./TimelineRowParts";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+// fork: pull request numbers in replies link. See FORK.md.
+import { useReplyPullRequestLinkExtensions } from "./useReplyPullRequestLinks";
 
 export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
@@ -46,6 +48,9 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
     !row.message.streaming && !row.suppressEmptyResponse && text.trim().length === 0
       ? gt`(empty response)`
       : text;
+  // fork: bare pull request numbers link once the reply finishes; an extension would cost a streaming reply its
+  // block-by-block render. See FORK.md.
+  const pullRequestLinks = useReplyPullRequestLinkExtensions(ctx.threadRef ?? null);
 
   return (
     <>
@@ -85,6 +90,9 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
               lineBreaks={shouldPreserveAssistantLineBreaks(messageText)}
               skills={ctx.skills}
               headingLevelOffset={MESSAGE_HEADING_LEVEL}
+              {...(row.message.streaming || pullRequestLinks === undefined
+                ? {}
+                : { extensions: pullRequestLinks })}
               onUseArtifactTemplate={ctx.onUseArtifactTemplate}
               onRunShellCommand={ctx.onRunShellCommand}
               onImageExpand={ctx.onImageExpand}
