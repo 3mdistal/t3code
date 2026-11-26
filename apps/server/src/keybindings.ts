@@ -35,6 +35,7 @@ import * as Stream from "effect/Stream";
 import * as Semaphore from "effect/Semaphore";
 import * as ServerConfig from "./config.ts";
 import { watchDirectoryReplacements } from "./watchDirectoryReplacements.ts";
+import { watchOneFile } from "./watchOneFile.ts"; // fork: see FORK.md.
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { resolveSymlinkTarget } from "@t3tools/shared/symlink";
 import { fromJsonStringPretty, fromLenientJson } from "@t3tools/shared/schemaJson";
@@ -622,7 +623,8 @@ const make = Effect.gen(function* () {
       const directory = path.dirname(filePath);
       const resolvedFilePath = path.resolve(filePath);
       const markReady = () => Deferred.doneUnsafe(ready, Exit.void);
-      return fs.watch(directory, { onReady: markReady }).pipe(
+      // fork: see FORK.md.
+      return watchOneFile(fs, filePath, directory, { onReady: markReady }).pipe(
         Stream.filter((event) => path.resolve(directory, event.path) === resolvedFilePath),
         Stream.as(undefined),
         Stream.ensuring(Effect.sync(markReady)),
@@ -691,7 +693,8 @@ const make = Effect.gen(function* () {
     );
 
     // Saves emit multiple events; fs.watch may fire before content is flushed.
-    const keybindingsEvents = fs.watch(keybindingsConfigDir).pipe(
+    // fork: see FORK.md.
+    const keybindingsEvents = watchOneFile(fs, keybindingsConfigPath, keybindingsConfigDir).pipe(
       Stream.filter((event) => {
         return (
           event.path === keybindingsConfigFile ||
