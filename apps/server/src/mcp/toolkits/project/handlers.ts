@@ -51,6 +51,7 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import { newCommandId, readCaller, resolveProjectId, unavailable } from "../../threadAccess.ts";
+import { typedInMessageContext } from "../../typedInApps.ts"; // fork: limits, see FORK.md.
 import { ProjectToolkit } from "./tools.ts";
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
@@ -484,6 +485,11 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             )?.supportedRuntimeModes,
           });
         }
+        // fork: limits, see FORK.md.
+        const typedIn = yield* typedInMessageContext(
+          scope,
+          ServerSettings.ServerSettingsService.pipe(Effect.flatMap((settings) => settings.getSettings)),
+        );
         const result = yield* ThreadMessageIntake.launchThread({
           commandId,
           threadId,
@@ -507,6 +513,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                   text: input.message ?? "",
                   attachments,
                   ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
+                  ...(typedIn === undefined ? {} : { context: typedIn }), // fork: limits, see FORK.md.
                 },
               }),
           createdBy: "agent",
