@@ -65,6 +65,7 @@ import {
   resolveProjectId,
   unavailable,
 } from "../../threadAccess.ts";
+import { typedInMessageContext } from "../../typedInApps.ts"; // fork: limits, see FORK.md.
 import { ThreadToolkit } from "../thread/tools.ts";
 import { ProjectToolkit } from "./tools.ts";
 
@@ -634,6 +635,11 @@ const launchesThread = McpToolAccess.startsThreads(
           )?.supportedRuntimeModes,
         });
       }
+      // fork: limits, see FORK.md.
+      const typedIn = yield* typedInMessageContext(
+        scope,
+        ServerSettings.ServerSettingsService.pipe(Effect.flatMap((settings) => settings.getSettings)),
+      );
       const result = yield* ThreadMessageIntake.launchThread({
         commandId,
         threadId,
@@ -662,6 +668,7 @@ const launchesThread = McpToolAccess.startsThreads(
                 text: input.message ?? "",
                 attachments,
                 ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
+                ...(typedIn === undefined ? {} : { context: typedIn }), // fork: limits, see FORK.md.
               },
             }),
         createdBy: "agent",
