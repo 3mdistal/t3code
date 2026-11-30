@@ -362,7 +362,12 @@ const closeRun = (
           Option.isNone(completed)
             ? logBackendProcessWarning("backend shutdown exceeded timeout; waiting for exit", {
                 timeoutMs: Duration.toMillis(timeout),
-              })
+              }).pipe(
+                // fork: the trace shows an overdue stop even if it never ends (FORK.md).
+                Effect.withSpan("desktop.backendInstance.stopOverdue", {
+                  attributes: { timeoutMs: Duration.toMillis(timeout) },
+                }),
+              )
             : Effect.void,
         ),
         // Parent-scope interruption still finishes release; do not cancel sibling stops.

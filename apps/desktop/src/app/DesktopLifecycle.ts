@@ -114,6 +114,11 @@ interface QuitState {
 // short and orphan it.
 const SHUTDOWN_STALL_THRESHOLD = Duration.seconds(10);
 
+// fork: how long a quit or relaunch waits on shutdown before T3 exits without it (FORK.md). It is
+// well past the backends' quit stop (BACKEND_QUIT_STOP_TIMEOUT) and their output drain, so it only
+// ends a stuck one.
+const QUIT_SHUTDOWN_LIMIT = Duration.seconds(30);
+
 const startWaitingForShutdown = Effect.fn("desktop.lifecycle.startWaitingForShutdown")(function* (
   quit: QuitState,
 ) {
@@ -139,6 +144,21 @@ const exitIfShutdownStalled = Effect.fn("desktop.lifecycle.exitIfShutdownStalled
   const electronApp = yield* ElectronApp.ElectronApp;
   yield* electronApp.exit(0);
 });
+
+// fork: on Windows there is no SIGTERM, and once the last window is gone nothing can send a second
+// Quit, so a stalled shutdown left T3 running with no server until it was killed (FORK.md). The
+// finished span is buffered before the exit, whose flush writes it.
+const exitWhenShutdownOverdue = (quit: QuitState, source: string) =>
+  Effect.gen(function* () {
+    yield* Effect.sleep(QUIT_SHUTDOWN_LIMIT);
+    if (quit.phase !== "waiting") return;
+    yield* Effect.void.pipe(
+      Effect.withSpan("desktop.lifecycle.shutdownOverdue", {
+        attributes: { source, limitMs: Duration.toMillis(QUIT_SHUTDOWN_LIMIT) },
+      }),
+    );
+    yield* exitIfShutdownStalled(quit, `${source} time limit`);
+  }).pipe(Effect.forkDetach);
 
 function handleBeforeQuit(
   event: Electron.Event,
@@ -168,6 +188,7 @@ function handleBeforeQuit(
       const state = yield* DesktopState.DesktopState;
       const electronWindow = yield* ElectronWindow.ElectronWindow;
       yield* startWaitingForShutdown(quit);
+      yield* exitWhenShutdownOverdue(quit, "before-quit"); // fork: see FORK.md.
       yield* Ref.set(state.quitting, true);
       yield* logLifecycleInfo("before-quit received");
       yield* requestDesktopShutdownAndWait(
@@ -208,6 +229,7 @@ function quitFromSignal(
       const wasQuitting = yield* Ref.getAndSet(state.quitting, true);
       if (wasQuitting) return;
       yield* startWaitingForShutdown(quit);
+      yield* exitWhenShutdownOverdue(quit, signal); // fork: see FORK.md.
       yield* logLifecycleInfo("process signal received", { signal });
       yield* requestDesktopShutdownAndWait();
       quit.phase = "allowed";
@@ -226,7 +248,20 @@ export const make = DesktopLifecycle.of({
     yield* Effect.gen(function* () {
       yield* Effect.yieldNow;
       yield* Ref.set(state.quitting, true);
-      yield* requestDesktopShutdownAndWait();
+      // fork: a stuck shutdown would otherwise leave T3 quitting, never relaunched (FORK.md).
+      const shutdownDone = yield* requestDesktopShutdownAndWait().pipe(
+        Effect.timeoutOption(QUIT_SHUTDOWN_LIMIT),
+      );
+      if (Option.isNone(shutdownDone)) {
+        yield* logLifecycleError("desktop shutdown overdue; relaunching without it", {
+          reason,
+          limitMs: Duration.toMillis(QUIT_SHUTDOWN_LIMIT),
+        }).pipe(
+          Effect.withSpan("desktop.lifecycle.shutdownOverdue", {
+            attributes: { source: "relaunch" },
+          }),
+        );
+      }
       if (environment.isDevelopment) {
         yield* electronApp.exit(75);
         return;
