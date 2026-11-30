@@ -1190,7 +1190,8 @@ counts, so a Claude wake now waits for admission however long it takes. The noti
 
 Upstream #24891 lets settling cancel a queued message the user didn't write, where it used to refuse. Auto-settle
 still gives a queued turn two minutes to start, but a background wake held for admission can wait far longer, so
-the settlement read skips a thread while one is queued.
+the settlement read skips a thread while one is queued. Since v0.1.13 upstream also settles a finished delegated
+child through that read, whatever the auto-settle settings are (#43558), so the skip holds those children too.
 
 Stop, disabled-provider cancellation and process replacement retire the owning query's state; restart uses the
 existing awaited-work recovery. An unexpected provider exit also cancels an undeliverable native wake with a
@@ -1542,6 +1543,7 @@ cut patch keeps its entry above, which names the upstream pull request. These le
 | v0.1.11    | Open approval opens a delegated child on its own machine                 | #28592                                  |
 | v0.1.11    | A steer sent before the provider turn starts waits in the queue          | #34581 (a steer waits for its turn)     |
 | v0.1.12    | A browser screenshot finishes while Windows hides T3                     | #40263 (upstream prods a hidden guest)  |
+| v0.1.13    | A delegated thread settles as soon as its task ends                      | #43558 (finished subagents settle)      |
 
 ## Versions
 
