@@ -5066,7 +5066,9 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
         Effect.gen(function* () {
           const h = yield* makeClaudeHarness();
           // fork: the card shows only in Supervised and Auto-accept edits; see FORK.md.
-          yield* h.startTurn("Deploy web.", { runtimePolicy: { runtimeMode: "approval-required" } });
+          yield* h.startTurn("Deploy web.", {
+            runtimePolicy: { runtimeMode: "approval-required" },
+          });
 
           const seenIds = new Set<string>();
           const nextReq = () =>
@@ -7936,6 +7938,63 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         assert.include(assistantTexts(), "Scheduled answer.");
         assert.lengthOf(h.continuationRequests, 2);
         assert.deepInclude(h.publishedRoster()[0], { taskId, kind: "monitor", awaited: true });
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  // fork: a wake run that starts late leaves the turn Claude began after it for a run of its own,
+  // begun or whole, even with a lifecycle result after it; see FORK.md.
+  it.effect.each(["begun", "whole"] as const)(
+    "offers a %s turn Claude began after a late wake run's own result as another wake",
+    (later) =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness();
+        const assistantTexts = () =>
+          h.harness
+            .eventsOf("message.updated")
+            .flatMap((e) => (e.message.role === "assistant" ? [e.message.text] : []));
+        yield* h.startTurn("Run the build in the background.");
+        yield* h.claude.emitAll([wakeTaskStarted, turnOneResult]);
+        yield* h.awaitTerminal(1);
+
+        // The wake's run waits in T3's queue while Claude finishes the wake turn and begins another.
+        yield* h.claude.emitAndWait(wakeNotification);
+        yield* h.claude.emitAndWait(wakeTurnInit);
+        yield* h.awaitContinuation(1);
+        yield* h.claude.emitAndWait(wakeAssistant);
+        yield* h.claude.emitAndWait(wakeResult);
+        yield* h.claude.emitAndWait(F.init());
+        yield* h.claude.emitAndWait(F.assistantText("Later turn output."));
+        const laterResult = F.result({
+          result: "Later turn output.",
+          origin: { kind: "task-notification" },
+        });
+        if (later === "whole") {
+          yield* h.claude.emitAndWait(laterResult);
+          yield* h.claude.emitAndWait(
+            F.result({
+              result: "",
+              numTurns: 0,
+              origin: { kind: "task-notification" },
+              terminalReason: null,
+            }),
+          );
+        } else {
+          assert.lengthOf(h.continuationRequests, 1);
+        }
+
+        yield* h.startWakeTurn("Background task completed.", { providerTurnOrdinal: 2 });
+        yield* h.awaitTerminal(2);
+        assert.equal(h.harness.terminals()[1]?.status, "completed");
+        assert.include(assistantTexts(), WAKE_ASSISTANT_TEXT);
+        assert.notInclude(assistantTexts(), "Later turn output.");
+        yield* h.awaitContinuation(2);
+
+        yield* h.startWakeTurn("Background task completed.", { providerTurnOrdinal: 3 });
+        if (later === "begun") yield* h.claude.emitAndWait(laterResult);
+        yield* h.awaitTerminal(3);
+        assert.equal(h.harness.terminals()[2]?.status, "completed");
+        assert.include(assistantTexts(), "Later turn output.");
+        if (later === "begun") assert.lengthOf(h.continuationRequests, 2);
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 

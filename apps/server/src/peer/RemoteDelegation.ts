@@ -46,6 +46,7 @@ import {
   taskPrompt,
   withoutAgentModePicks,
 } from "../mcp/delegatedTaskModes.ts";
+import { readSelfStartedRun } from "../mcp/threadAccess.ts"; // fork: see FORK.md.
 import { followUpOwnerRun } from "../orchestration-v2/CommandPolicy.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -298,9 +299,25 @@ const make = Effect.gen(function* () {
             }),
         ),
       );
-      const parentRun = parent.runs
-        .filter(ThreadManagement.isActiveRun)
-        .toSorted((left, right) => right.ordinal - left.ordinal)[0];
+      const parentRun =
+        parent.runs
+          .filter(ThreadManagement.isActiveRun)
+          .toSorted((left, right) => right.ordinal - left.ordinal)[0] ??
+        // fork: a turn the provider started on its own; see FORK.md.
+        (yield* readSelfStartedRun(
+          threads,
+          scope.thread.threadId,
+          scope.thread.providerInstanceId,
+        ).pipe(
+          Effect.mapError(
+            () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- MCP wire failure with no cause field, as above
+              new OrchestratorMcpFailure({
+                code: "thread_not_found",
+                message: "The calling thread was not found.",
+              }),
+          ),
+        ));
       if (
         parentRun === undefined ||
         parentRun.rootNodeId === null ||
@@ -1040,7 +1057,7 @@ const make = Effect.gen(function* () {
     // fork: stable message ids deduplicate restart/retry delivery; rejected dispatch attempts get fresh ids; see FORK.md.
     for (const attention of waited.attention ?? []) {
       if (seen.has(attention.id)) continue;
-      // Upstream relays a linked task's blocking questions itself (#57006), just above.
+      // Upstream relays a linked task's blocking questions itself, just above.
       if (attention.kind === "question") {
         seen.add(attention.id);
         continue;

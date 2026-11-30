@@ -165,9 +165,12 @@ import {
   isLiveCallerShell,
   launchCommandId,
   readableDelegatedTaskId,
+  readSelfStartedRun,
+  readSelfStartedWake,
   threadNotFound,
   validateThreadWaitTimeoutMs,
 } from "./threadAccess.ts";
+import { queuedRunsOf, selfStartedTurnRunsFilter } from "../orchestration-v2/SelfStartedTurn.ts"; // fork: see FORK.md.
 import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
@@ -1793,7 +1796,12 @@ const make = Effect.gen(function* () {
         Effect.flatMap((shell) =>
           isLiveCallerShell(shell, scope.thread?.providerInstanceId)
             ? Effect.void
-            : Effect.fail(notActive),
+            : readSelfStartedWake(threadManagement, shell, scope.thread?.providerInstanceId).pipe(
+                Effect.mapError(threadManagementFailure),
+                Effect.flatMap((wake) =>
+                  wake === undefined ? Effect.fail(notActive) : Effect.void,
+                ),
+              ),
         ),
       );
     }
@@ -1824,6 +1832,38 @@ const make = Effect.gen(function* () {
       return runs[0];
     },
   );
+
+  // fork: a turn the provider started on its own runs before the queued run that answers it starts.
+  // Its delegations and threads join that run's pending root, so they are the run's once it starts,
+  // and a result it waits for or reads is observed by that run. See FORK.md.
+  const selfStartedRun = Effect.fn("OrchestratorMcpService.selfStartedRun")(function* (
+    scope: McpInvocationScope,
+    threadId: ThreadId,
+  ) {
+    return yield* readSelfStartedRun(threadManagement, threadId, scope.thread?.providerInstanceId);
+  }, Effect.mapError(threadManagementFailure));
+
+  // The run that observes a result the caller reads, from the caller's active runs. fork: or the run of
+  // a turn the provider started on its own, looked up only when one of the caller's runs is queued; see
+  // FORK.md.
+  const observingRunOf = Effect.fn("OrchestratorMcpService.observingRunOf")(function* (
+    scope: McpThreadInvocationScope,
+    activeRuns: ReadonlyArray<OrchestrationV2Run>,
+  ) {
+    const providerInstanceId = scope.thread.providerInstanceId;
+    const active = ThreadManagementService.latestActiveRun({
+      runs: activeRuns.filter((run) => run.providerInstanceId === providerInstanceId),
+    });
+    if (active !== undefined) return active;
+    const { runs } = yield* loadThreadRecords(
+      scope.thread.threadId,
+      ["runs"],
+      selfStartedTurnRunsFilter,
+    );
+    return queuedRunsOf(runs, providerInstanceId).length === 0
+      ? undefined
+      : yield* selfStartedRun(scope, scope.thread.threadId);
+  });
 
   const loadReadableThread = Effect.fn("OrchestratorMcpService.loadReadableThread")(function* (
     scope: McpInvocationScope,
@@ -2425,11 +2465,7 @@ const make = Effect.gen(function* () {
       task.completionDelivery?.state !== "disposed"
     ) {
       const parentProjection = yield* loadCallerRecords(scope.thread.threadId, ["runs"]);
-      const observingRun = ThreadManagementService.latestActiveRun({
-        runs: parentProjection.runs.filter(
-          (run) => run.providerInstanceId === scope.thread.providerInstanceId,
-        ),
-      });
+      const observingRun = yield* observingRunOf(scope, parentProjection.runs);
       const acknowledgementRequestKey = yield* requestKey(undefined);
       yield* threadManagement
         .dispatch({
@@ -2548,11 +2584,7 @@ const make = Effect.gen(function* () {
       task.completionDelivery?.state !== "disposed"
     ) {
       const parentProjection = yield* loadCallerRecords(scope.thread.threadId, ["runs"]);
-      const observingRun = ThreadManagementService.latestActiveRun({
-        runs: parentProjection.runs.filter(
-          (run) => run.providerInstanceId === scope.thread.providerInstanceId,
-        ),
-      });
+      const observingRun = yield* observingRunOf(scope, parentProjection.runs);
       yield* threadManagement
         .dispatch({
           type: "delegated_task.completion-delivery.acknowledge",
@@ -3406,6 +3438,8 @@ const make = Effect.gen(function* () {
       }
       const parentRun =
         ThreadManagementService.latestActiveRun(parent) ??
+        // fork: a turn the provider started on its own; see FORK.md.
+        (yield* selfStartedRun(scope, parent.thread.id)) ??
         (yield* backgroundSubagentRun(scope, parent.thread.id));
       if (
         parentRun === undefined ||
@@ -3823,7 +3857,9 @@ const make = Effect.gen(function* () {
     createThreads: Effect.fn("OrchestratorMcpService.createThreads")(
       function* (callerScope, input) {
         const { scope, parent } = yield* loadThreadCaller(callerScope, "create_threads");
-        const parentRun = ThreadManagementService.latestActiveRun(parent);
+        const parentRun =
+          ThreadManagementService.latestActiveRun(parent) ??
+          (yield* selfStartedRun(scope, parent.thread.id));
         if (
           parentRun === undefined ||
           parentRun.rootNodeId === null ||
