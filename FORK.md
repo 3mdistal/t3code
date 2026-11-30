@@ -1525,6 +1525,31 @@ event type or setting.
   the wake run, and a result it waits for leaves no second wake; and a late wake run leaves the turn Claude began
   after it, whole or begun, for a run of its own.
 
+### A quit that can't finish its shutdown exits after 30 seconds (`fork:`)
+
+A quit, a relaunch or a SIGINT/SIGTERM first waits for the desktop shutdown: the backends stop, then the renderer
+history saves. Upstream waits as long as that takes. If it never finishes, a second Quit or a signal after 10
+seconds is the only way out short of a kill. On Windows there is no SIGTERM, and once the last window has closed
+there is nothing to send a second Quit to. On Nov 29, 2026 a scripted install closed T3's window on the PC. Every
+child process exited but the main process kept waiting, with no server, until T3 was started again by hand four hours
+later. Its trace stopped at `desktop.lifecycle.startWaitingForShutdown`, because a span is written only when it
+ends.
+
+Now a quit or a signal that is still waiting after `QUIT_SHUTDOWN_LIMIT` (30 seconds, well past the backends'
+7-second quit stop and their output drain) writes `desktop.lifecycle.shutdownOverdue` and exits through upstream's
+`exitIfShutdownStalled`. Its exit writes upstream's `desktop.lifecycle.exit` record. A relaunch past the limit
+relaunches anyway. Each shutdown step also writes a finished `desktop.app.quitStep` span as it begins (`release
+startup`, `stop backends`, `backend stopped` for each backend, `save renderer history`), and a backend stop past its
+timeout writes `desktop.backendInstance.stopOverdue`, so the next stuck quit names its step. A backend still running
+when the limit passes is left running, as upstream's stalled-shutdown exit leaves it.
+
+- `apps/desktop/src/app/DesktopLifecycle.ts`: `QUIT_SHUTDOWN_LIMIT` and `exitWhenShutdownOverdue`, started from
+  `handleBeforeQuit` and `quitFromSignal`, and the limit on `relaunch`'s wait.
+- `apps/desktop/src/app/DesktopApp.ts`: `markQuitStep`, in `stopAllPoolInstances` and the program's shutdown.
+- `apps/desktop/src/backend/DesktopBackendManager.ts`: `closeRun`'s overdue span.
+- Tests: `apps/desktop/src/app/DesktopLifecycle.fork.test.ts`. A Windows quit whose shutdown never finishes exits at
+  30 seconds and not before, one that finishes in time doesn't exit, and a relaunch relaunches at the limit.
+
 ## Dropped patches
 
 A sync drops a patch once upstream does the same thing, and cuts one down to what upstream still doesn't do. A
