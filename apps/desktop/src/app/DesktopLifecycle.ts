@@ -148,17 +148,19 @@ const exitIfShutdownStalled = Effect.fn("desktop.lifecycle.exitIfShutdownStalled
 // fork: on Windows there is no SIGTERM, and once the last window is gone nothing can send a second
 // Quit, so a stalled shutdown left T3 running with no server until it was killed (FORK.md). The
 // finished span is buffered before the exit, whose flush writes it.
-const exitWhenShutdownOverdue = (quit: QuitState, source: string) =>
-  Effect.gen(function* () {
-    yield* Effect.sleep(QUIT_SHUTDOWN_LIMIT);
-    if (quit.phase !== "waiting") return;
-    yield* Effect.void.pipe(
-      Effect.withSpan("desktop.lifecycle.shutdownOverdue", {
-        attributes: { source, limitMs: Duration.toMillis(QUIT_SHUTDOWN_LIMIT) },
-      }),
-    );
-    yield* exitIfShutdownStalled(quit, `${source} time limit`);
-  }).pipe(Effect.forkDetach);
+const exitWhenShutdownOverdue = Effect.fn("desktop.lifecycle.exitWhenShutdownOverdue")(function* (
+  quit: QuitState,
+  source: string,
+) {
+  yield* Effect.sleep(QUIT_SHUTDOWN_LIMIT);
+  if (quit.phase !== "waiting") return;
+  yield* Effect.void.pipe(
+    Effect.withSpan("desktop.lifecycle.shutdownOverdue", {
+      attributes: { source, limitMs: Duration.toMillis(QUIT_SHUTDOWN_LIMIT) },
+    }),
+  );
+  yield* exitIfShutdownStalled(quit, `${source} time limit`);
+});
 
 function handleBeforeQuit(
   event: Electron.Event,
@@ -188,7 +190,10 @@ function handleBeforeQuit(
       const state = yield* DesktopState.DesktopState;
       const electronWindow = yield* ElectronWindow.ElectronWindow;
       yield* startWaitingForShutdown(quit);
-      yield* exitWhenShutdownOverdue(quit, "before-quit"); // fork: see FORK.md.
+      // fork: a quit whose shutdown never finishes exits at the limit (FORK.md).
+      yield* exitWhenShutdownOverdue(quit, "before-quit").pipe(
+        Effect.forkDetach({ startImmediately: true }),
+      );
       yield* Ref.set(state.quitting, true);
       yield* logLifecycleInfo("before-quit received");
       yield* requestDesktopShutdownAndWait(
@@ -229,7 +234,10 @@ function quitFromSignal(
       const wasQuitting = yield* Ref.getAndSet(state.quitting, true);
       if (wasQuitting) return;
       yield* startWaitingForShutdown(quit);
-      yield* exitWhenShutdownOverdue(quit, signal); // fork: see FORK.md.
+      // fork: a quit whose shutdown never finishes exits at the limit (FORK.md).
+      yield* exitWhenShutdownOverdue(quit, signal).pipe(
+        Effect.forkDetach({ startImmediately: true }),
+      );
       yield* logLifecycleInfo("process signal received", { signal });
       yield* requestDesktopShutdownAndWait();
       quit.phase = "allowed";
