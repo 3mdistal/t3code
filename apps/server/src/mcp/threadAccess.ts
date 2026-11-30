@@ -25,6 +25,12 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 
 import type { OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
+import {
+  mayBeInSelfStartedTurn,
+  queuedRunsOf,
+  selfStartedWake,
+  selfStartedTurnRunsFilter,
+} from "../orchestration-v2/SelfStartedTurn.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import { fencingLinkOrigin } from "./linkOrigin.ts";
@@ -230,17 +236,71 @@ export const isLiveCallerShell = (
   (shell.activeRunId !== null ||
     hasPendingBackgroundSubagent(shell.pendingBackgroundTasks, providerInstanceId));
 
-/** Thread callers need a live run or its background subagent in an unarchived thread. OAuth clients rely on their session and ceiling. */
-export function assertLiveCaller({ caller, scope }: Caller) {
+/**
+ * fork: a turn the provider started on its own, as Claude does when a background command finishes,
+ * runs before T3 starts the queued run that answers it, so that run counts as the caller's. See FORK.md.
+ */
+export const readSelfStartedWake = Effect.fn("mcp.readSelfStartedWake")(function* (
+  threads: ThreadManagement.ThreadManagementService["Service"],
+  shell: Pick<
+    OrchestrationV2ThreadShell,
+    "id" | "archivedAt" | "activeRunId" | "providerInstanceId" | "status"
+  > | null,
+  providerInstanceId: ProviderInstanceId | undefined,
+) {
+  if (
+    shell === null ||
+    providerInstanceId === undefined ||
+    !mayBeInSelfStartedTurn(shell, providerInstanceId)
+  ) {
+    return undefined;
+  }
+  const { runs } = yield* threads.getThreadRecords(shell.id, ["runs"], selfStartedTurnRunsFilter);
+  const queued = queuedRunsOf(runs, providerInstanceId);
+  if (queued.length === 0) return undefined;
+  const { messages } = yield* threads.getThreadRecords(shell.id, ["messages"], {
+    messageIds: queued.map((run) => run.userMessageId),
+  });
+  return selfStartedWake(queued, messages);
+});
+
+/**
+ * fork: the run a turn the provider started on its own belongs to: its queued wake, or the thread's
+ * active run, which that wake is once it starts, even between this lookup's reads. See FORK.md.
+ */
+export const readSelfStartedRun = Effect.fn("mcp.readSelfStartedRun")(function* (
+  threads: ThreadManagement.ThreadManagementService["Service"],
+  threadId: ThreadId,
+  providerInstanceId: ProviderInstanceId | undefined,
+) {
+  const shell = yield* threads.getThreadShell(threadId);
+  const wake = yield* readSelfStartedWake(threads, shell, providerInstanceId);
+  if (wake !== undefined) return wake;
+  const current = shell?.status === "queued" ? yield* threads.getThreadShell(threadId) : shell;
+  if (current === null || current.activeRunId === null) return undefined;
+  const { runs } = yield* threads.getThreadRecords(threadId, ["runs"], {
+    runIds: [current.activeRunId],
+  });
+  return runs.find((run) => run.providerInstanceId === providerInstanceId);
+});
+
+/** Thread callers need a live run, its background subagent, or a turn it started on its own, in an unarchived thread. OAuth clients rely on their session and ceiling. */
+export function assertLiveCaller({ caller, scope, threads }: Caller) {
   if (caller === undefined) return Effect.void;
-  return isLiveCallerShell(caller, scope.thread?.providerInstanceId)
-    ? Effect.void
-    : Effect.fail(
-        new OrchestratorMcpFailure({
-          code: "parent_not_active",
-          message: "The calling provider no longer owns an active thread run.",
-        }),
-      );
+  if (isLiveCallerShell(caller, scope.thread?.providerInstanceId)) return Effect.void;
+  return readSelfStartedWake(threads, caller, scope.thread?.providerInstanceId).pipe(
+    Effect.mapError(unavailable),
+    Effect.flatMap((wake) =>
+      wake !== undefined
+        ? Effect.void
+        : Effect.fail(
+            new OrchestratorMcpFailure({
+              code: "parent_not_active",
+              message: "The calling provider no longer owns an active thread run.",
+            }),
+          ),
+    ),
+  );
 }
 
 export const assertFullAccess = (context: Caller, message: string) =>

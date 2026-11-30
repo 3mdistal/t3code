@@ -4585,6 +4585,20 @@ function isClaudeRootTurnFrame(message: SDKMessage): boolean {
   );
 }
 
+// fork: frames buffered after a result show the CLI began another turn, as holdsBufferedWake reads
+// them: root frames after the last lifecycle result, which closes those before it without opening a
+// turn, or a later turn's own result. See FORK.md.
+function claudeBeginsLaterTurn(messages: ReadonlyArray<SDKMessage>): boolean {
+  return (
+    messages
+      .slice(messages.findLastIndex(isClaudeEmptyTaskNotificationSuccess) + 1)
+      .some(isClaudeRootTurnFrame) ||
+    messages.some(
+      (entry) => entry.type === "result" && !isClaudeEmptyTaskNotificationSuccess(entry),
+    )
+  );
+}
+
 // One stable id per native thread: a new ScheduleWakeup replaces the pending one.
 const CLAUDE_SCHEDULED_WAKEUP_TASK: OrchestrationV2PendingBackgroundTask = {
   taskId: "claude-scheduled-wakeup",
@@ -15612,9 +15626,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 const latch = (yield* Ref.get(requestedContinuations)).get(nativeThreadId);
                 // This run carries the Monitor tag, which starts no delegated follow-up, so a wake
                 // buffered behind the Monitor event is left for a continuation of its own.
+                // fork: so is a turn the CLI began after this wake's own completed result; a failed
+                // or empty wake keeps its run open for that turn instead. See FORK.md.
+                const endIndex = latch?.end === undefined ? -1 : buffered.indexOf(latch.end);
                 const ownEndIndex =
-                  latch?.monitorEvent === true && latch.end !== undefined
-                    ? buffered.indexOf(latch.end)
+                  endIndex !== -1 &&
+                  (latch?.monitorEvent === true ||
+                    (latch?.end?.type === "result" &&
+                      latch.end.num_turns > 0 &&
+                      !latch.end.is_error &&
+                      terminalStatusFromResult(latch.end) === "completed" &&
+                      claudeBeginsLaterTurn(buffered.slice(endIndex + 1))))
+                    ? endIndex
                     : -1;
                 const leavesLaterWake =
                   ownEndIndex !== -1 &&

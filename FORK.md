@@ -1488,6 +1488,44 @@ upstream "Always allow this session" grant. Nothing is persisted, so there is no
   and add `fork:` cases: Auto and Full access answer, and Auto shows the card once Claude reports Plan or Default.
   `CodexAdapterV2.test.ts`'s MCP access approval test adds an Auto case.
 
+### A turn Claude starts on its own counts as a run of its thread (`fork:`)
+
+When a background command, Monitor or subagent finishes, Claude starts a turn of its own to tell the model. The
+adapter buffers that turn's frames and queues a run to show them, but the CLI goes on working before the run starts.
+Until then the thread has no active run, so every T3 tool that needs one refused the turn with "The calling provider
+no longer owns an active thread run": `link_pull_request`, `delegate_task`, `t3_background_wait` and others, 29 times
+in Alice's threads from Nov 8 to Nov 28, 2026, 21 of them on the last two days. Three of the seven refused
+delegations were to a linked machine. The gap is usually a second, but some of those runs started minutes late. A
+late run also took a second turn with it: its drain swallowed the next turn Claude had already begun, so that turn
+had no run of its own. Alice asked on Nov 28, 2026 for such a turn always to count as a run of its thread.
+
+Now the MCP liveness check also accepts a thread whose latest run is queued to answer a buffered provider wake (a
+message the provider created, with a notification and no delegated completion) from the caller's own provider
+instance. A queued run's root node already exists, pending, so tasks and threads that turn creates join the wake run
+itself, here or on a linked machine, and the orchestrator's delegation checks accept it while it is queued. Once it
+starts it is simply the thread's active run, and a run that started while the call was in flight is taken as the
+active one. A result that turn waits for or reads is observed by that run, so no second wake repeats it. A thread
+whose latest run ended, stopped or answers the user, an archived thread and another provider's caller are refused as
+before, and `request_secret` still needs a live run. In the Claude adapter, a wake run's drain already left a wake
+buffered behind a Monitor event for a continuation of its own. It now does the same for a turn Claude began after
+the wake's own completed result, read as `holdsBufferedWake` reads one: root frames after the last lifecycle result,
+or a later turn's own result. A failed or empty wake result goes through the drain as before. There is no migration,
+event type or setting.
+
+- `apps/server/src/orchestration-v2/SelfStartedTurn.ts` holds the rule: which queued run is the wake.
+- `apps/server/src/mcp/threadAccess.ts`: `readSelfStartedWake` reads it, and `assertLiveCaller` falls back to it.
+  `readSelfStartedRun` finds the run a call from that turn belongs to. `OrchestratorMcpService.ts` uses them in its
+  own liveness check, for the parent run of `delegate_task` and `create_threads`, and for the run that observes a
+  result; `peer/RemoteDelegation.ts` for a task on a linked machine.
+- `apps/server/src/orchestration-v2/Orchestrator.ts`: `isSelfStartedWake` in `dispatchDelegatedTaskRequest` and
+  `dispatchRemoteDelegatedTaskRequest`.
+- `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`: `claudeBeginsLaterTurn` and the wake drain's split.
+- Tests: `mcp/selfStartedTurn.fork.test.ts` covers the rule. `TaskCancelNativeSubagent.integration.test.ts`,
+  `peer/RemoteDelegation.test.ts` and `ClaudeAdapterV2.test.ts`, whose harnesses live in those files, add `fork:`
+  cases: a thread whose run ended is refused, then delegates here or there once its wake is queued, the task joins
+  the wake run, and a result it waits for leaves no second wake; and a late wake run leaves the turn Claude began
+  after it, whole or begun, for a run of its own.
+
 ## Dropped patches
 
 A sync drops a patch once upstream does the same thing, and cuts one down to what upstream still doesn't do. A

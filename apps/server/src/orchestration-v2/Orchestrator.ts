@@ -171,6 +171,12 @@ import {
   isBufferedProviderNotification,
   isUndeliveredMailboxSteer,
 } from "./NotificationMailbox.ts";
+import {
+  mayBeInSelfStartedTurn,
+  queuedRunsOf,
+  selfStartedWake,
+  selfStartedTurnRunsFilter,
+} from "./SelfStartedTurn.ts"; // fork: see FORK.md.
 import { EventSinkV2 } from "./EventSink.ts";
 import {
   decideGuestMessageSend,
@@ -11072,6 +11078,40 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
 
+  // fork: a turn the provider started on its own runs, and delegates, before the queued run that
+  // answers it starts. Its tasks join that run's pending root; see FORK.md.
+  const isSelfStartedWake = Effect.fn("Orchestrator.isSelfStartedWake")(
+    function* (run: OrchestrationV2Run) {
+      if (
+        run.status !== "queued" ||
+        !mayBeInSelfStartedTurn(
+          yield* projectionStore.getThreadShell(run.threadId),
+          run.providerInstanceId,
+        )
+      ) {
+        return false;
+      }
+      const { runs } = yield* projectionStore.getThreadRecords(
+        run.threadId,
+        ["runs"],
+        selfStartedTurnRunsFilter,
+      );
+      const queued = queuedRunsOf(runs, run.providerInstanceId);
+      if (queued.length === 0) return false;
+      const messages = yield* projectionStore.getMessagesById(
+        run.threadId,
+        queued.map((entry) => entry.userMessageId),
+      );
+      return selfStartedWake(queued, [...messages.values()])?.id === run.id;
+    },
+    (effect, run) =>
+      effect.pipe(
+        Effect.mapError(
+          (cause) => new OrchestratorProjectionError({ threadId: run.threadId, cause }),
+        ),
+      ),
+  );
+
   const dispatchDelegatedTaskRequest = Effect.fn("orchestrationV2.dispatch.delegatedTaskRequest")(
     function* (
       command: Extract<OrchestrationV2Command, { readonly type: "delegated_task.request" }>,
@@ -11090,7 +11130,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
       if (
         parentRun === undefined ||
-        !(isActiveRun(parentRun) || (yield* backgroundSubagentOutlivesRun(parentRun)))
+        !(
+          isActiveRun(parentRun) ||
+          (yield* backgroundSubagentOutlivesRun(parentRun)) ||
+          (yield* isSelfStartedWake(parentRun))
+        )
       ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -11756,7 +11800,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       parentRun === undefined ||
       (followsUp
         ? parentRun.id !== followUpOwnerRun(parentProjection.runs)?.id
-        : !isActiveRun(parentRun)) ||
+        : // fork: a turn the provider started on its own; see FORK.md.
+          !(isActiveRun(parentRun) || (yield* isSelfStartedWake(parentRun)))) ||
       parentRun.rootNodeId === null
     ) {
       return yield* new OrchestratorDispatchError({

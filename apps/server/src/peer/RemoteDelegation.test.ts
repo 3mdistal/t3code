@@ -1427,6 +1427,137 @@ it.effect.each([
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+// fork: a turn the provider started on its own delegates there before the queued run that answers it
+// starts, and the task joins that run; see FORK.md.
+it.effect(
+  "a turn the parent's provider started on its own delegates there before its queued run starts",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(database, offers);
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+        const now = yield* DateTime.now;
+        const { runs, nodes } = yield* a.orchestrator.getThreadProjection(parentThreadId);
+        const ended = { ...runs[0]!, status: "completed" as const, completedAt: now };
+        const endedRoot = { ...nodes[0]!, status: "completed" as const, completedAt: now };
+        const at = { threadId: parentThreadId, providerInstanceId: instanceId, occurredAt: now };
+        yield* a.sink.write({
+          commandId: CommandId.make("command:laptop-parent-ended"),
+          events: [
+            {
+              ...at,
+              id: EventId.make("event:laptop-parent-ended:node"),
+              type: "node.updated",
+              runId: ended.id,
+              nodeId: endedRoot.id,
+              payload: endedRoot,
+            },
+            {
+              ...at,
+              id: EventId.make("event:laptop-parent-ended:run"),
+              type: "run.updated",
+              runId: ended.id,
+              nodeId: endedRoot.id,
+              payload: ended,
+            },
+          ],
+        });
+        const delegate = (clientRequestId: string) =>
+          a.call("delegate_task", {
+            task: "Run the suite on the box.",
+            target: { environmentId: box.environmentId },
+            clientRequestId,
+          });
+        const refused = yield* delegate("before-the-wake");
+        expect(refused.isError).toBe(true);
+        expect(JSON.stringify(refused.content)).toContain("parent_not_active");
+
+        // Claude began a turn of its own for a finished command, and T3 queued the run that answers it.
+        const wakeRootNode = NodeId.make("node:laptop-self-started:root");
+        const wakeMessageId = MessageId.make("message:laptop-self-started");
+        const wake = {
+          ...ended,
+          id: RunId.make("run:laptop-self-started"),
+          ordinal: 2,
+          userMessageId: wakeMessageId,
+          rootNodeId: wakeRootNode,
+          status: "queued" as const,
+          queuePosition: 1,
+          startedAt: null,
+          completedAt: null,
+        };
+        yield* a.sink.write({
+          commandId: CommandId.make("command:laptop-self-started"),
+          events: [
+            {
+              ...at,
+              id: EventId.make("event:laptop-self-started:run"),
+              type: "run.updated",
+              runId: wake.id,
+              nodeId: wakeRootNode,
+              payload: wake,
+            },
+            {
+              ...at,
+              id: EventId.make("event:laptop-self-started:node"),
+              type: "node.updated",
+              runId: wake.id,
+              nodeId: wakeRootNode,
+              payload: {
+                ...endedRoot,
+                id: wakeRootNode,
+                runId: wake.id,
+                rootNodeId: wakeRootNode,
+                status: "pending" as const,
+                startedAt: null,
+                completedAt: null,
+              },
+            },
+            {
+              ...at,
+              id: EventId.make("event:laptop-self-started:message"),
+              type: "message.updated",
+              runId: wake.id,
+              nodeId: wakeRootNode,
+              payload: {
+                id: wakeMessageId,
+                threadId: parentThreadId,
+                runId: wake.id,
+                nodeId: wakeRootNode,
+                role: "user" as const,
+                text: "Background command finished.",
+                attachments: [],
+                streaming: false,
+                createdBy: "agent" as const,
+                creationSource: "provider" as const,
+                notification: {
+                  source: { kind: "background_task" as const },
+                  outcome: "updated" as const,
+                  summary: "Build finished",
+                },
+                createdAt: now,
+                updatedAt: now,
+              },
+            },
+          ],
+        });
+
+        const delegated = yield* delegate("in-the-self-started-turn");
+        expect(delegated.isError, JSON.stringify(delegated.content)).toBe(false);
+        const parent = yield* a.orchestrator.getThreadProjection(parentThreadId);
+        expect(parent.runs.find((entry) => entry.id === wake.id)?.status).toBe("queued");
+        expect(parent.subagents[0]).toMatchObject({ runId: wake.id, parentNodeId: wakeRootNode });
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("a task naming another driver there never runs its model on the parent's instance", () =>
   Effect.scoped(
     Effect.gen(function* () {
