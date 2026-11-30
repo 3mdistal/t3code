@@ -161,13 +161,24 @@ const handleFatalStartupError = Effect.fn("desktop.startup.handleFatalStartupErr
 const fatalStartupCause = <E>(stage: string, cause: Cause.Cause<E>) =>
   handleFatalStartupError(stage, Cause.pretty(cause)).pipe(Effect.andThen(Effect.failCause(cause)));
 
+// fork: a span is written only when it ends, so a quit that never finished left no trace of where
+// it stuck. Each step marks itself with a finished span as it begins (FORK.md).
+const markQuitStep = (step: string, attributes: Record<string, unknown> = {}) =>
+  Effect.void.pipe(
+    Effect.withSpan("desktop.app.quitStep", { attributes: { step, ...attributes } }),
+  );
+
 const stopAllPoolInstances = Effect.fn("desktop.app.stopAllPoolInstances")(
   function* (): Effect.fn.Return<void, never, DesktopBackendPool.DesktopBackendPool> {
     const pool = yield* DesktopBackendPool.DesktopBackendPool;
     const instances = yield* pool.list;
+    yield* markQuitStep("stop backends", { count: instances.length }); // fork
     yield* Effect.forEach(
       instances,
-      (instance) => instance.stop({ timeout: DesktopBackendManager.BACKEND_QUIT_STOP_TIMEOUT }),
+      (instance) =>
+        instance.stop({ timeout: DesktopBackendManager.BACKEND_QUIT_STOP_TIMEOUT }).pipe(
+          Effect.andThen(markQuitStep("backend stopped", { instance: instance.id })), // fork
+        ),
       { concurrency: "unbounded" },
     );
   },
@@ -457,7 +468,10 @@ const scopedProgram = Effect.scoped(
     yield* Effect.addFinalizer(() =>
       // Quit can outrun layer finalizers; stop pooled backends here so they receive SIGTERM before OS teardown.
       stopAllPoolInstances().pipe(
-        Effect.ensuring(rendererHistory.shutdown),
+        // fork: marks the step (FORK.md).
+        Effect.ensuring(
+          markQuitStep("save renderer history").pipe(Effect.andThen(rendererHistory.shutdown)),
+        ),
         Effect.ensuring(shutdown.markComplete),
         Effect.withSpan("desktop.app.shutdown"),
       ),
@@ -465,6 +479,8 @@ const scopedProgram = Effect.scoped(
 
     yield* startup;
     yield* shutdown.awaitRequest;
+    // fork: startup's own cleanup runs next, before the backends stop (FORK.md).
+    yield* markQuitStep("release startup");
   }),
 );
 
