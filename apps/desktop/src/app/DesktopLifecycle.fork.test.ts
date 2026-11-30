@@ -201,7 +201,13 @@ describe("DesktopLifecycle quit time limit", () => {
       const options = yield* Effect.gen(function* () {
         yield* (yield* DesktopLifecycle.DesktopLifecycle).relaunch("network access changed");
         yield* Deferred.await(milestones.shutdownRequested);
-        yield* TestClock.adjust(LIMIT);
+        yield* TestClock.adjust(Duration.subtract(LIMIT, Duration.millis(1)));
+        assert.isFalse(
+          yield* Deferred.isDone(milestones.relaunched),
+          "a relaunch inside the limit waits for its shutdown",
+        );
+
+        yield* TestClock.adjust(Duration.millis(1));
         return yield* Deferred.await(milestones.relaunched);
       }).pipe(
         Effect.provide(layer),
