@@ -20,25 +20,28 @@ import * as DesktopShutdown from "./DesktopShutdown.ts";
 import * as DesktopState from "./DesktopState.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
 
-interface Recorded {
+// The limit FORK.md promises: well past the backends' 7-second quit stop.
+const LIMIT = Duration.seconds(30);
+
+interface Milestones {
   readonly listeners: Map<string, (...args: readonly unknown[]) => void>;
   readonly exitCodes: number[];
-  quits: number;
+  readonly quitRequested: Deferred.Deferred<void>;
+  readonly exited: Deferred.Deferred<number>;
+  readonly relaunched: Deferred.Deferred<Electron.RelaunchOptions>;
+  readonly shutdownRequested: Deferred.Deferred<void>;
+  readonly shutdownComplete: Deferred.Deferred<void>;
 }
 
-function layerElectronApp(
-  recorded: Recorded,
-  exited: Deferred.Deferred<number>,
-  relaunched: Deferred.Deferred<Electron.RelaunchOptions>,
-) {
+function layerElectronApp(milestones: Milestones) {
   const registerListener = (eventName: string, listener: (...args: readonly unknown[]) => void) =>
     Effect.acquireRelease(
       Effect.sync(() => {
-        recorded.listeners.set(eventName, listener);
+        milestones.listeners.set(eventName, listener);
       }),
       () =>
         Effect.sync(() => {
-          recorded.listeners.delete(eventName);
+          milestones.listeners.delete(eventName);
         }),
     ).pipe(Effect.asVoid);
 
@@ -49,14 +52,12 @@ function layerElectronApp(
     preferredSystemLanguages: Effect.succeed(["en-US"]),
     whenReady: Effect.void,
     requestSingleInstanceLock: Effect.succeed(true),
-    quit: Effect.sync(() => {
-      recorded.quits += 1;
-    }),
+    quit: Deferred.succeed(milestones.quitRequested, undefined).pipe(Effect.asVoid),
     exit: (code) =>
       Effect.sync(() => {
-        recorded.exitCodes.push(code);
-      }).pipe(Effect.andThen(Deferred.succeed(exited, code)), Effect.asVoid),
-    relaunch: (options) => Deferred.succeed(relaunched, options).pipe(Effect.asVoid),
+        milestones.exitCodes.push(code);
+      }).pipe(Effect.andThen(Deferred.succeed(milestones.exited, code)), Effect.asVoid),
+    relaunch: (options) => Deferred.succeed(milestones.relaunched, options).pipe(Effect.asVoid),
     setPath: () => Effect.void,
     setName: () => Effect.void,
     setAboutPanelOptions: () => Effect.void,
@@ -71,6 +72,16 @@ function layerElectronApp(
     on: (eventName, listener) =>
       registerListener(eventName, listener as unknown as (...args: readonly unknown[]) => void),
   } satisfies ElectronApp.ElectronApp["Service"]);
+}
+
+function layerDesktopShutdown(milestones: Milestones) {
+  return Layer.succeed(DesktopShutdown.DesktopShutdown, {
+    request: Deferred.succeed(milestones.shutdownRequested, undefined).pipe(Effect.asVoid),
+    awaitRequest: Deferred.await(milestones.shutdownRequested),
+    markComplete: Deferred.succeed(milestones.shutdownComplete, undefined).pipe(Effect.asVoid),
+    awaitComplete: Deferred.await(milestones.shutdownComplete),
+    isComplete: Deferred.isDone(milestones.shutdownComplete),
+  });
 }
 
 const layerElectronTheme = Layer.succeed(ElectronTheme.ElectronTheme, {
@@ -111,52 +122,53 @@ const layerDesktopWindow = Layer.succeed(DesktopWindow.DesktopWindow, {
   syncAppearance: Effect.void,
 });
 
-// Real timers, not the test clock: lets fibers the lifecycle started on its own runtime catch up.
-const settle = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
-
 const setUp = Effect.gen(function* () {
-  const recorded: Recorded = { listeners: new Map(), exitCodes: [], quits: 0 };
-  const exited = yield* Deferred.make<number>();
-  const relaunched = yield* Deferred.make<Electron.RelaunchOptions>();
+  const milestones: Milestones = {
+    listeners: new Map(),
+    exitCodes: [],
+    quitRequested: yield* Deferred.make<void>(),
+    exited: yield* Deferred.make<number>(),
+    relaunched: yield* Deferred.make<Electron.RelaunchOptions>(),
+    shutdownRequested: yield* Deferred.make<void>(),
+    shutdownComplete: yield* Deferred.make<void>(),
+  };
   const layerEnvironment = Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
     platform: "win32",
     isDevelopment: false,
     appImagePath: Option.none(),
   } as DesktopEnvironment.DesktopEnvironment["Service"]);
   const layer = DesktopLifecycle.layer.pipe(
-    Layer.provideMerge(layerElectronApp(recorded, exited, relaunched)),
+    Layer.provideMerge(layerElectronApp(milestones)),
     Layer.provideMerge(layerElectronTheme),
     Layer.provideMerge(layerElectronWindow),
     Layer.provideMerge(layerDesktopWindow),
     Layer.provideMerge(layerEnvironment),
-    Layer.provideMerge(DesktopShutdown.layer),
+    Layer.provideMerge(layerDesktopShutdown(milestones)),
     Layer.provideMerge(DesktopState.layer),
   );
-  return { recorded, exited, relaunched, layer };
+  return { milestones, layer };
 });
 
 const quitEvent = { preventDefault: () => undefined } as Electron.Event;
-// The limit FORK.md promises: well past the backends' 7-second quit stop.
-const LIMIT = Duration.seconds(30);
 
 describe("DesktopLifecycle quit time limit", () => {
   it.effect("exits on its own once a quit's shutdown is overdue", () =>
     Effect.gen(function* () {
-      const { recorded, exited, layer } = yield* setUp;
+      const { milestones, layer } = yield* setUp;
 
       yield* Effect.scoped(
         Effect.gen(function* () {
           yield* (yield* DesktopLifecycle.DesktopLifecycle).register;
 
           // One close and nothing after it, as when the last window closes on Windows.
-          recorded.listeners.get("before-quit")?.(quitEvent);
+          milestones.listeners.get("before-quit")?.(quitEvent);
+          yield* Deferred.await(milestones.shutdownRequested);
           yield* TestClock.adjust(Duration.subtract(LIMIT, Duration.millis(1)));
-          yield* settle;
-          assert.deepEqual(recorded.exitCodes, [], "a quit inside the limit is left to finish");
+          assert.deepEqual(milestones.exitCodes, [], "a quit inside the limit is left to finish");
 
           yield* TestClock.adjust(Duration.millis(1));
-          assert.equal(yield* Deferred.await(exited), 0);
-          assert.deepEqual(recorded.exitCodes, [0]);
+          assert.equal(yield* Deferred.await(milestones.exited), 0);
+          assert.deepEqual(milestones.exitCodes, [0]);
         }),
       ).pipe(Effect.provide(layer));
     }),
@@ -164,20 +176,19 @@ describe("DesktopLifecycle quit time limit", () => {
 
   it.effect("leaves a quit that finishes in time alone", () =>
     Effect.gen(function* () {
-      const { recorded, layer } = yield* setUp;
+      const { milestones, layer } = yield* setUp;
 
       yield* Effect.scoped(
         Effect.gen(function* () {
           yield* (yield* DesktopLifecycle.DesktopLifecycle).register;
 
-          recorded.listeners.get("before-quit")?.(quitEvent);
-          yield* (yield* DesktopShutdown.DesktopShutdown).markComplete;
-          yield* settle;
-          assert.equal(recorded.quits, 1);
+          milestones.listeners.get("before-quit")?.(quitEvent);
+          yield* Deferred.await(milestones.shutdownRequested);
+          yield* Deferred.succeed(milestones.shutdownComplete, undefined);
+          yield* Deferred.await(milestones.quitRequested);
 
           yield* TestClock.adjust(LIMIT);
-          yield* settle;
-          assert.deepEqual(recorded.exitCodes, []);
+          assert.deepEqual(milestones.exitCodes, []);
         }),
       ).pipe(Effect.provide(layer));
     }),
@@ -185,13 +196,13 @@ describe("DesktopLifecycle quit time limit", () => {
 
   it.effect("relaunches once the relaunch's shutdown is overdue", () =>
     Effect.gen(function* () {
-      const { relaunched, layer } = yield* setUp;
+      const { milestones, layer } = yield* setUp;
 
       const options = yield* Effect.gen(function* () {
         yield* (yield* DesktopLifecycle.DesktopLifecycle).relaunch("network access changed");
-        yield* settle;
+        yield* Deferred.await(milestones.shutdownRequested);
         yield* TestClock.adjust(LIMIT);
-        return yield* Deferred.await(relaunched);
+        return yield* Deferred.await(milestones.relaunched);
       }).pipe(
         Effect.provide(layer),
         Effect.provideService(HostProcess.ExecutablePath, "C:/T3 Code/T3 Code.exe"),
@@ -199,6 +210,7 @@ describe("DesktopLifecycle quit time limit", () => {
       );
 
       assert.deepEqual(options, { execPath: "C:/T3 Code/T3 Code.exe", args: [] });
+      assert.deepEqual(milestones.exitCodes, [0]);
     }),
   );
 });
