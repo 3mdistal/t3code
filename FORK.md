@@ -1564,6 +1564,9 @@ Every push to `fork/main` runs **Fork release**. It:
 2. Runs Fork CI on that exact commit. A rebased pull request lands as new commits, so the PR's own run doesn't count.
 3. Builds macOS arm64, Linux x64 and Windows x64 on GitHub's runners with `release-desktop.yml`. Windows builds on
    Linux like upstream's, runs its checks on `windows-2025`, and embeds the Linux CLI archive as its WSL runtime.
+   Its `bundle` job builds and uploads the JS bundle as `release.yml`'s does, including the visible copy of
+   `.vite/manifest.json` that `release-desktop.yml` puts back for the CLI archive's smoke test since v0.1.13. A sync
+   carries over any change upstream makes to those steps.
 4. Publishes `vX.Y.Z-alice.N` as the latest release, with the installers, the update manifests (`latest.yml`,
    `latest-mac.yml`, `latest-linux.yml`), the blockmaps, the CLI archives, and `SHA256SUMS`.
 
