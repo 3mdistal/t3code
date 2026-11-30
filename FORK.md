@@ -1539,18 +1539,24 @@ ends.
 
 Now a quit or a signal that is still waiting after `QUIT_SHUTDOWN_LIMIT` (30 seconds, well past the backends'
 7-second quit stop and their output drain) writes `desktop.lifecycle.shutdownOverdue` and exits through upstream's
-`exitIfShutdownStalled`. Its exit writes upstream's `desktop.lifecycle.exit` record. A relaunch past the limit
-relaunches anyway. Each shutdown step also writes a finished `desktop.app.quitStep` span as it begins (`release
-startup`, `stop backends`, `backend stopped` for each backend, `save renderer history`), and a backend stop past its
-timeout writes `desktop.backendInstance.stopOverdue`, so the next stuck quit names its step. A backend still running
-when the limit passes is left running, as upstream's stalled-shutdown exit leaves it.
+`exitIfShutdownStalled`; the trace sink's own exit flush writes the span. A relaunch past the limit relaunches
+anyway. Each shutdown step also writes a finished `desktop.app.quitStep` span as it begins (`release startup`, `stop
+backends`, `backend stopped` for each backend, `save renderer history`), and a backend stop past its timeout writes
+`desktop.backendInstance.stopOverdue`, so the next stuck quit names its step.
+
+Not covered: on Windows a backend still running when the limit passes is left running, as upstream's stalled-shutdown
+exit leaves it. Upstream's `desktop.lifecycle.exit` record is written only if the shutdown hasn't yet closed the
+lifecycle's scope. The updater's own work before it quits for an install (stopping backends and SSH tunnels) runs
+before this limit starts. When a quit and a relaunch overlap, whichever limit passes first wins, so a quit can end a
+pending relaunch.
 
 - `apps/desktop/src/app/DesktopLifecycle.ts`: `QUIT_SHUTDOWN_LIMIT` and `exitWhenShutdownOverdue`, started from
   `handleBeforeQuit` and `quitFromSignal`, and the limit on `relaunch`'s wait.
 - `apps/desktop/src/app/DesktopApp.ts`: `markQuitStep`, in `stopAllPoolInstances` and the program's shutdown.
 - `apps/desktop/src/backend/DesktopBackendManager.ts`: `closeRun`'s overdue span.
 - Tests: `apps/desktop/src/app/DesktopLifecycle.fork.test.ts`. A Windows quit whose shutdown never finishes exits at
-  30 seconds and not before, one that finishes in time doesn't exit, and a relaunch relaunches at the limit.
+  30 seconds and not before, one that finishes in time doesn't exit, and a relaunch relaunches at the limit and not
+  before.
 
 ## Dropped patches
 
