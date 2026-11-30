@@ -14637,6 +14637,201 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  // fork: a wake run that starts late leaves the turn Claude began after it for a run of its own; see FORK.md.
+  it.effect("offers the turn Claude began after a late wake run's own result as another wake", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      const now = yield* DateTime.now;
+      const assistantTexts = () =>
+        harness.events.flatMap((event) =>
+          event.type === "message.updated" && event.message.role === "assistant"
+            ? [event.message.text]
+            : [],
+        );
+      const startContinuation = (attempt: string, providerTurnOrdinal: number) =>
+        harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now,
+            attemptId: RunAttemptId.make(attempt),
+            text: "Background task completed.",
+            attachments: [],
+            providerTurnOrdinal,
+            messageCreatedBy: "agent",
+            messageCreationSource: "provider",
+          }),
+        );
+
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now,
+          attemptId: RunAttemptId.make("attempt-claude-late-wake-1"),
+          text: "Run the build in the background.",
+          attachments: [],
+        }),
+      );
+      yield* Queue.offer(harness.sdkMessages, wakeTaskStarted);
+      yield* Queue.offer(harness.sdkMessages, turnOneResult);
+      yield* harness.awaitTerminal(1);
+
+      // The wake's run waits in T3's queue while Claude finishes the wake turn and begins another.
+      yield* harness.offerAndWait(wakeNotification);
+      yield* harness.offerAndWait(wakeTurnInit);
+      yield* harness.awaitContinuation(1);
+      yield* harness.offerAndWait(wakeAssistant);
+      yield* harness.offerAndWait(wakeResult);
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "system",
+          subtype: "init",
+          uuid: "00000000-0000-4000-8000-000000000981",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* harness.offerAndWait(
+        makeAssistantTextFrame({
+          uuid: "00000000-0000-4000-8000-000000000982",
+          text: "Later turn output.",
+        }),
+      );
+      assert.lengthOf(harness.continuationRequests, 1);
+
+      yield* startContinuation("attempt-claude-late-wake-2", 2);
+      yield* harness.awaitTerminal(2);
+      assert.equal(harness.terminalEvents()[1]?.status, "completed");
+      assert.include(assistantTexts(), WAKE_ASSISTANT_TEXT);
+      assert.notInclude(assistantTexts(), "Later turn output.");
+      yield* harness.awaitContinuation(2);
+
+      yield* startContinuation("attempt-claude-late-wake-3", 3);
+      yield* harness.offerAndWait(
+        makeResultFrame({
+          uuid: "00000000-0000-4000-8000-000000000983",
+          result: "Later turn output.",
+          origin: { kind: "task-notification" },
+        }),
+      );
+      yield* harness.awaitTerminal(3);
+      assert.equal(harness.terminalEvents()[2]?.status, "completed");
+      assert.include(assistantTexts(), "Later turn output.");
+      assert.lengthOf(harness.continuationRequests, 2);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  // fork: even when Claude has also finished that later turn, and a lifecycle result follows it; see FORK.md.
+  it.effect(
+    "offers a whole later turn buffered behind a late wake run's own result as another wake",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        const now = yield* DateTime.now;
+        const assistantTexts = () =>
+          harness.events.flatMap((event) =>
+            event.type === "message.updated" && event.message.role === "assistant"
+              ? [event.message.text]
+              : [],
+          );
+        const startContinuation = (attempt: string, providerTurnOrdinal: number) =>
+          harness.runtime.startTurn(
+            makeClaudeTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now,
+              attemptId: RunAttemptId.make(attempt),
+              text: "Background task completed.",
+              attachments: [],
+              providerTurnOrdinal,
+              messageCreatedBy: "agent",
+              messageCreationSource: "provider",
+            }),
+          );
+
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now,
+            attemptId: RunAttemptId.make("attempt-claude-late-wake-whole-1"),
+            text: "Run the build in the background.",
+            attachments: [],
+          }),
+        );
+        yield* Queue.offer(harness.sdkMessages, wakeTaskStarted);
+        yield* Queue.offer(harness.sdkMessages, turnOneResult);
+        yield* harness.awaitTerminal(1);
+
+        // Claude finishes the wake turn and a whole later one before the wake's run starts.
+        yield* harness.offerAndWait(wakeNotification);
+        yield* harness.offerAndWait(wakeTurnInit);
+        yield* harness.awaitContinuation(1);
+        yield* harness.offerAndWait(wakeAssistant);
+        yield* harness.offerAndWait(wakeResult);
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "init",
+            uuid: "00000000-0000-4000-8000-000000007841",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* harness.offerAndWait(
+          makeAssistantTextFrame({
+            uuid: "00000000-0000-4000-8000-000000007842",
+            text: "Later turn output.",
+          }),
+        );
+        yield* harness.offerAndWait(
+          makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000007843",
+            result: "Later turn output.",
+            origin: { kind: "task-notification" },
+          }),
+        );
+        yield* harness.offerAndWait(
+          makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000007844",
+            result: "",
+            numTurns: 0,
+            origin: { kind: "task-notification" },
+            terminalReason: null,
+          }),
+        );
+
+        yield* startContinuation("attempt-claude-late-wake-whole-2", 2);
+        yield* harness.awaitTerminal(2);
+        assert.equal(harness.terminalEvents()[1]?.status, "completed");
+        assert.include(assistantTexts(), WAKE_ASSISTANT_TEXT);
+        assert.notInclude(assistantTexts(), "Later turn output.");
+        yield* harness.awaitContinuation(2);
+
+        yield* startContinuation("attempt-claude-late-wake-whole-3", 3);
+        yield* harness.awaitTerminal(3);
+        assert.equal(harness.terminalEvents()[2]?.status, "completed");
+        assert.include(assistantTexts(), "Later turn output.");
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
   it.effect("does not offer a wake again when it is cancelled before its first root frame", () =>
     Effect.gen(function* () {
       const harness = yield* makeWakeHarness;

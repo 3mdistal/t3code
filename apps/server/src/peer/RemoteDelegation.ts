@@ -43,6 +43,7 @@ import {
   taskPrompt,
   withoutAgentModePicks,
 } from "../mcp/delegatedTaskModes.ts";
+import { readSelfStartedRun } from "../mcp/threadAccess.ts"; // fork: see FORK.md.
 import { followUpOwnerRun } from "../orchestration-v2/CommandPolicy.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -291,9 +292,24 @@ const make = Effect.gen(function* () {
             }),
         ),
       );
-      const parentRun = parent.runs
-        .filter(ThreadManagement.isActiveRun)
-        .toSorted((left, right) => right.ordinal - left.ordinal)[0];
+      const parentRun =
+        parent.runs
+          .filter(ThreadManagement.isActiveRun)
+          .toSorted((left, right) => right.ordinal - left.ordinal)[0] ??
+        // fork: a turn the provider started on its own; see FORK.md.
+        (yield* readSelfStartedRun(
+          threads,
+          scope.thread.threadId,
+          scope.thread.providerInstanceId,
+        ).pipe(
+          Effect.mapError(
+            () =>
+              new OrchestratorMcpFailure({
+                code: "thread_not_found",
+                message: "The calling thread was not found.",
+              }),
+          ),
+        ));
       if (
         parentRun === undefined ||
         parentRun.rootNodeId === null ||

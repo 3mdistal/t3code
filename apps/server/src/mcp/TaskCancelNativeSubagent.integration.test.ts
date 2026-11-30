@@ -12,6 +12,7 @@ import {
   ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
+  RunAttemptId,
   RunId,
   RuntimeRequestId,
   ThreadId,
@@ -83,7 +84,8 @@ const cancelBackgroundOnlyTask = (
       | "recorded"
       | "monitor"
       | "refused"
-      | "delegate";
+      | "delegate"
+      | "self-started";
   } = {},
 ) =>
   Effect.scoped(
@@ -559,6 +561,153 @@ const cancelBackgroundOnlyTask = (
           assert.equal(delegated.status, "starting");
           return undefined;
         }
+        if (cancelAt === "self-started") {
+          // fork: the child's run ended, then Claude began a turn of its own for the finished
+          // command before T3 started the queued run that answers it. See FORK.md.
+          const childScope: McpInvocationScope = {
+            ...scope,
+            thread: { ...scope.thread!, threadId: task.childThreadId! },
+          };
+          const refused = yield* Effect.flip(
+            service.delegateTask(childScope, { task: "Reply OK." }),
+          );
+          assert.equal(refused.code, "parent_not_active");
+          const { runs, messages, nodes, attempts } = yield* orchestrator.getThreadProjection(
+            task.childThreadId!,
+          );
+          const messageId = MessageId.make("message:self-started");
+          const ended = runs[0]!;
+          const rootNodeId = NodeId.make("node:self-started");
+          const attemptId = RunAttemptId.make("attempt:self-started");
+          // A queued run's root node and attempt wait, pending, until it starts.
+          const run = {
+            ...ended,
+            id: RunId.make("run:self-started"),
+            ordinal: 2,
+            status: "queued" as const,
+            userMessageId: messageId,
+            rootNodeId,
+            activeAttemptId: attemptId,
+            queuePosition: 1,
+            startedAt: null,
+            completedAt: null,
+            checkpointId: null,
+          };
+          const rootNode = {
+            ...nodes.find((entry) => entry.id === ended.rootNodeId)!,
+            id: rootNodeId,
+            runId: run.id,
+            rootNodeId,
+            status: "pending" as const,
+            providerTurnId: null,
+            nativeItemRef: null,
+            startedAt: null,
+            completedAt: null,
+          };
+          const attempt = {
+            ...attempts.find((entry) => entry.id === ended.activeAttemptId)!,
+            id: attemptId,
+            runId: run.id,
+            rootNodeId,
+            attemptOrdinal: 1,
+            providerTurnId: null,
+            status: "pending" as const,
+            startedAt: null,
+            completedAt: null,
+          };
+          const source = { kind: "background_task" } as const;
+          const notification = { source, outcome: "updated", summary: "Ran" } as const;
+          const wake = {
+            ...messages[0]!,
+            id: messageId,
+            runId: run.id,
+            createdBy: "agent" as const,
+            creationSource: "provider" as const,
+            notification,
+          };
+          const at = { threadId: run.threadId, runId: run.id, nodeId: rootNodeId, occurredAt: now };
+          yield* eventSink.write({
+            commandId: CommandId.make("command:self-started-wake"),
+            events: [
+              { ...at, id: EventId.make("event:s1"), type: "run.updated", payload: run },
+              {
+                ...at,
+                id: EventId.make("event:s2"),
+                type: "run-attempt.created",
+                payload: attempt,
+              },
+              { ...at, id: EventId.make("event:s3"), type: "node.updated", payload: rootNode },
+              { ...at, id: EventId.make("event:s4"), type: "message.updated", payload: wake },
+            ],
+          });
+          // The turn waits for its task, which finishes before the wake's run starts.
+          const grandchildDelegated = yield* watch(
+            (event) =>
+              event.type === "subagent.updated" &&
+              event.threadId === task.childThreadId &&
+              event.payload.origin === "app_owned",
+          );
+          const grandchildRunning = yield* turnRunning();
+          const waited = yield* service
+            .delegateTask(childScope, { task: "Reply OK.", mode: "wait" })
+            .pipe(Effect.forkScoped);
+          yield* Fiber.join(grandchildDelegated);
+          yield* worker.drain();
+          yield* Fiber.join(grandchildRunning);
+          const wokenChild = yield* orchestrator.getThreadProjection(task.childThreadId!);
+          assert.equal(wokenChild.runs.find((entry) => entry.id === run.id)?.status, "queued");
+          // The task joins the queued run's pending root, so it is that run's once it starts.
+          const grandchildTask = wokenChild.subagents[0]!;
+          assert.equal(grandchildTask.runId, run.id);
+          assert.equal(grandchildTask.parentNodeId, rootNodeId);
+          const grandchild = turns.find(
+            (entry) => entry.turn.threadId === grandchildTask.childThreadId,
+          )!;
+          const grandchildTurn = (yield* orchestrator.getThreadProjection(
+            grandchildTask.childThreadId!,
+          )).providerTurns[0]!;
+          // Its turn ends, and its run settles once the worker has run, as the child's did.
+          const grandchildEnded = yield* watch(
+            (event) =>
+              event.type === "run.updated" &&
+              event.payload.id === grandchild.turn.runId &&
+              (event.payload.status === "waiting" || event.payload.status === "completed"),
+          );
+          for (const event of [
+            {
+              type: "provider_turn.updated",
+              driver,
+              providerTurn: { ...grandchildTurn, status: "completed", completedAt: now },
+            },
+            {
+              type: "turn.terminal",
+              driver,
+              providerThreadId: grandchildTurn.providerThreadId,
+              providerTurnId: grandchildTurn.id,
+              runOrdinal: grandchild.turn.runOrdinal,
+              status: "completed",
+              failure: null,
+              threadDisposition: "reusable",
+            },
+          ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>) {
+            yield* Queue.offer(grandchild.events, event);
+          }
+          yield* Fiber.join(grandchildEnded);
+          yield* worker.drain();
+          assert.equal((yield* Fiber.join(waited)).status, "completed");
+          // The wake's run observed the result the wait returned, so no second wake repeats it.
+          const settledChild = yield* orchestrator.getThreadProjection(task.childThreadId!);
+          assert.deepEqual(
+            settledChild.subagents.find((entry) => entry.id === grandchildTask.id)
+              ?.completionDelivery,
+            { state: "acknowledged", observedByRunId: run.id },
+          );
+          assert.deepEqual(
+            settledChild.runs.filter((entry) => entry.status === "queued").map((entry) => entry.id),
+            [run.id],
+          );
+          return undefined;
+        }
         const before = yield* service.taskStatus(scope, task.id);
         assert.equal(before.status, "running");
         // The child's run completes when its turn ends, before its checkpoint capture runs.
@@ -721,4 +870,9 @@ it.effect("task_cancel stops a remote descendant without reacquiring its parent 
 
 it.effect("a native background subagent delegates after its parent's run completes", () =>
   cancelBackgroundOnlyTask("subagent", { cancelAt: "delegate" }),
+);
+
+// fork: a turn the provider started on its own counts as a run of its thread; see FORK.md.
+it.effect("a turn Claude starts on its own delegates and waits before its queued run starts", () =>
+  cancelBackgroundOnlyTask("command", { cancelAt: "self-started" }),
 );
