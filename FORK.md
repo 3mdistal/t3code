@@ -693,6 +693,10 @@ also works in a side chat, whose button cites into that chat as a click does.
 - `scripts/fork/ci-workflows.ts` does all of the above. Never edit its output by hand: run
   `node scripts/fork/ci-workflows.ts`. The sync runs it after every rebase, and `scripts/fork/ci-workflows.test.ts`
   fails CI if any upstream workflow could run.
+- `packages/client-runtime/src/state/threadRequests.test.ts`: upstream's test that splits a megabyte of approval text
+  (v0.1.13) gets 30 seconds instead of vitest's 5. It splits eight 1 MB strings, and on GitHub's hosted runners, with
+  the other packages' tests running beside it, it timed out in two of four runs. Drop this when upstream gives it more
+  time or makes it faster.
 - `.github/workflows/fork-release.yml`, `scripts/fork/versions.ts` and `scripts/fork/sync.ts`, described below.
   `fork-release.yml` runs `fork-ci.yml` as a called workflow, which gets no more permissions than its caller, so its
   `ci` job grants whatever `fork-ci.yml`'s jobs ask for (`id-token: write` since v0.1.3, for upstream's task cache).

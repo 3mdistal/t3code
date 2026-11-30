@@ -922,6 +922,8 @@ it("bounds the parts of a megabyte of approval text and still shows what it ends
   }
 });
 
+// fork: GitHub's hosted runners can take longer than vitest's 5 seconds here; see FORK.md.
+// oxlint-disable-next-line t3code/no-test-timeout-or-unreasoned-skip -- CPU-bound split of eight 1 MB strings, not a hidden wait.
 it("splits a megabyte of approval text the same way as a short one", () => {
   const size = 1 << 20;
   const fill = (unit: string) => unit.repeat(size / unit.length);
@@ -945,4 +947,4 @@ it("splits a megabyte of approval text the same way as a short one", () => {
   // Every other character named: one run each.
   expect(count(fill("a\r"))).toEqual([size, size / 2]);
   expect(count(fill("a"))).toEqual([1, 0]);
-});
+}, 30_000);
