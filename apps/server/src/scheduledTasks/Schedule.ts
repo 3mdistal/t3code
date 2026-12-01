@@ -83,7 +83,22 @@ export function isMissedFixedTimeRun(
   now: DateTime.DateTime,
 ): boolean {
   if (schedule.type !== "fixed_time") return false;
-  return DateTime.toEpochMillis(now) - DateTime.toEpochMillis(dueAt) > MISSED_FIXED_TIME_GRACE_MS;
+  return (
+    DateTime.toEpochMillis(now) - DateTime.toEpochMillis(dueAt) > MISSED_FIXED_TIME_GRACE_MS &&
+    !slotPassedToday(schedule, now) // fork: today's missed slot runs late. See FORK.md.
+  );
+}
+
+/**
+ * fork: whether today's slot came earlier today. A server that was off at that
+ * time runs it once, late, rather than waiting for the next slot. See FORK.md.
+ */
+function slotPassedToday(schedule: ScheduledTaskSchedule, now: DateTime.DateTime): boolean {
+  const today = nextScheduledRunAt(
+    schedule,
+    DateTime.subtract(DateTime.startOf(now, "day"), { milliseconds: 1 }),
+  );
+  return today !== null && DateTime.toEpochMillis(today) <= DateTime.toEpochMillis(now);
 }
 
 /**

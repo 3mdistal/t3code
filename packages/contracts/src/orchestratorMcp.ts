@@ -905,6 +905,10 @@ export const OrchestratorMcpScheduledTask = Schema.Struct({
   schedule: ScheduledTaskSchedule,
   nextRunAt: Schema.NullOr(IsoDateTime),
   lastRunStatus: ScheduledTaskRunStatus,
+  // fork: the reason Settings shows for a failed or skipped run. See FORK.md.
+  lastRunError: Schema.optional(Schema.String).annotate({
+    description: "Why the last run failed or was skipped.",
+  }),
   webhookUrl: Schema.optional(Schema.String).annotate({
     description:
       "Webhook bearer URL, returned only on task creation to callers allowed to run it. Lists and updates omit it; the user can copy it from Settings. Creation may omit it without T3 Connect remote access or run permission.",

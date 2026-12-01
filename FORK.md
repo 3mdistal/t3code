@@ -1556,6 +1556,32 @@ pending relaunch.
   30 seconds and not before, one that finishes in time doesn't exit, and a relaunch relaunches at the limit and not
   before.
 
+### A fixed-time task missed while T3 was off runs late the same day (`fork:`)
+
+Upstream gives a fixed-time run 10 minutes' grace after a restart. A run any later is skipped: the task is marked
+failed with "Missed a scheduled run because the server was not running at that time." and moves to its next slot.
+On Nov 29, 2026, T3 was off on the PC from 5:04 to 9:04 PM ET, so the weekly Blog radar's 8 PM Sunday run was
+skipped and would have waited a week. The tool agents list tasks with (`list_scheduled_tasks`) said only "failed",
+so the agent looking into it had to find the reason in T3's code.
+
+Now a run past the grace still starts, once, if its slot came earlier the same local day: T3 back at 9:04 PM runs
+the 8 PM slot then, and the next run is the next slot after that. Since v0.1.14 upstream runs a later slot T3 is back
+on time for, rather than skipping it with the missed one (#48502); that rule comes first, so the late run starts only
+when no slot is on time. A slot from an earlier day is still skipped, as
+upstream skips it, so T3 back at 12:08 AM Monday waits for the next Sunday. When T3 was off for days, the run it
+starts is today's, if today's slot has passed. One-time and interval tasks are unchanged: upstream already runs those
+late. `list_scheduled_tasks` (and `schedule_task`'s result) now carry `lastRunError`, the reason the Scheduled tasks
+page in Settings shows, whenever the last run failed or was skipped.
+
+- `apps/server/src/scheduledTasks/Schedule.ts`: `slotPassedToday`, checked in `isMissedFixedTimeRun`.
+- `packages/contracts/src/orchestratorMcp.ts`: `lastRunError` on `OrchestratorMcpScheduledTask`;
+  `apps/server/src/mcp/OrchestratorMcpService.ts`: `scheduledTaskSummary` fills it.
+- Tests: `apps/server/src/scheduledTasks/Schedule.fork.test.ts`, the same-day case in
+  `apps/server/src/scheduledTasks/ScheduledTaskService.fork.test.ts`, and the list case in
+  `apps/server/src/mcp/OrchestratorMcpService.fork.test.ts`. Upstream's two missed-slot tests in
+  `ScheduledTaskService.schedule.test.ts` bring the server back the next morning, before that day's slot, so they
+  still test the skip.
+
 ## Dropped patches
 
 A sync drops a patch once upstream does the same thing, and cuts one down to what upstream still doesn't do. A
