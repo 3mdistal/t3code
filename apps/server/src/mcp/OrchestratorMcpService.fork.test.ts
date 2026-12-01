@@ -8,9 +8,11 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   RunId,
+  ScheduledTaskId,
   ThreadId,
   type OrchestrationV2ThreadProjection,
   type Project,
+  type ScheduledTask,
   type ServerProvider,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -361,6 +363,81 @@ describe("OrchestratorMcpService provider resolution", () => {
           startFromOrigin: false,
         });
       }).pipe(Effect.provide(layerService.pipe(Layer.provide(layerDependencies))));
+    }),
+  );
+});
+
+describe("OrchestratorMcpService scheduled task list", () => {
+  it.effect("says why a scheduled task's last run failed", () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project:scheduled-reason");
+      const task = (id: string, overrides: Partial<ScheduledTask>): ScheduledTask => ({
+        id: ScheduledTaskId.make(id),
+        title: "Blog radar",
+        prompt: "Look for new posts.",
+        enabled: true,
+        schedule: { type: "fixed_time", timeOfDay: "20:00", weekdays: [0] },
+        projectId,
+        threadId: null,
+        workspaceStrategy: { type: "root" },
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        createdBy: "user",
+        creationSource: "web",
+        createdAt: "2026-11-01T00:00:00.000Z",
+        updatedAt: "2026-11-01T00:00:00.000Z",
+        nextRunAt: "2026-12-07T01:00:00.000Z",
+        lastRunAt: null,
+        lastRunStatus: "never",
+        lastRunError: null,
+        runCount: 0,
+        ...overrides,
+      });
+      const missed = "Missed a scheduled run because the server was not running at that time.";
+      const tasks = [
+        task("scheduled-task:missed", { lastRunStatus: "failed", lastRunError: missed }),
+        task("scheduled-task:fine", { lastRunStatus: "succeeded" }),
+      ];
+      const scope: McpInvocationScope = {
+        environmentId: EnvironmentId.make("environment:scheduled-reason"),
+        requestNamespace: "client:scheduled-reason",
+        thread: undefined,
+        client: { sessionId: "scheduled-reason", label: "Claude Code", access: "full-access" },
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1,
+      };
+      const layerDependencies = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+        ServerSettings.layerTest(),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getPublishedProviders: Effect.succeed([]),
+        }),
+        Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+          list: () => Effect.succeed([]),
+        }),
+        Layer.mock(ProjectService.ProjectService)({}),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({
+          list: () => Effect.succeed({ tasks, timeZone: "America/New_York" }),
+        }),
+      );
+
+      const listed = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+        Effect.flatMap((service) => service.listScheduledTasks(scope, { projectId })),
+        Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))),
+      );
+      assert.deepEqual(
+        listed.tasks.map((summary) => [summary.lastRunStatus, summary.lastRunError]),
+        [
+          ["failed", missed],
+          ["succeeded", undefined],
+        ],
+      );
+      assert.notProperty(listed.tasks[1], "lastRunError");
     }),
   );
 });

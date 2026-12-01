@@ -490,8 +490,9 @@ it.effect("a fixed-time slot missed while the server was off shows on the task",
       }),
     );
 
-    // The server is off across the 09:00 slot and comes back at 09:30.
-    yield* TestClock.setTime(DateTime.toEpochMillis(at(9, 30)));
+    // The server is off across the 09:00 slot and comes back at 08:00 the next day.
+    // fork: a slot missed earlier the same day runs late instead. See FORK.md.
+    yield* TestClock.setTime(DateTime.toEpochMillis(at(8, 0, 2)));
     const [listed] = yield* withServer(
       Effect.gen(function* () {
         const service = yield* ScheduledTaskService.ScheduledTaskService;
@@ -572,7 +573,8 @@ it.effect(
           return task.id;
         });
 
-      // Due at 07:00, 08:00 and 08:30; the server is off until 09:30.
+      // Due at 07:00, 08:00 and 08:30; the server is off until 05:00 the next day.
+      // fork: back the same day, the 08:00 slot would run late instead. See FORK.md.
       const morningId = yield* withServer(
         Effect.gen(function* () {
           yield* upsert("Slow", { type: "interval", everyMs: 60 * 60 * 1000 });
@@ -581,7 +583,7 @@ it.effect(
           return id;
         }),
       );
-      yield* TestClock.setTime(DateTime.toEpochMillis(at(9, 30)));
+      yield* TestClock.setTime(DateTime.toEpochMillis(at(5, 0, 2)));
       const morning = yield* withServer(
         Effect.gen(function* () {
           const service = yield* ScheduledTaskService.ScheduledTaskService;
