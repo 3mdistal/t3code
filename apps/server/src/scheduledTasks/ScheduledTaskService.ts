@@ -69,6 +69,7 @@ import {
   isMissedFixedTimeRun,
   isSameSchedule,
   nextScheduledRunAt,
+  slotPassedToday, // fork: see FORK.md.
 } from "./Schedule.ts";
 import {
   redactHeaders,
@@ -1455,8 +1456,10 @@ export const layer = Layer.effect(
           ({ task, dueAt }) =>
             Effect.suspend(() => {
               // A missed slot does not skip a later one the server is back in time for.
+              // fork: today's slot, missed earlier today, runs late. See FORK.md.
               const slot = isMissedFixedTimeRun(task.schedule, dueAt, now)
-                ? currentFixedTimeSlot(task.schedule, now)
+                ? (currentFixedTimeSlot(task.schedule, now) ??
+                  (slotPassedToday(task.schedule, now) ? dueAt : null))
                 : dueAt;
               return slot === null
                 ? rescheduleMissedRun(

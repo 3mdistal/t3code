@@ -83,22 +83,36 @@ export function isMissedFixedTimeRun(
   now: DateTime.DateTime,
 ): boolean {
   if (schedule.type !== "fixed_time") return false;
-  return (
-    DateTime.toEpochMillis(now) - DateTime.toEpochMillis(dueAt) > MISSED_FIXED_TIME_GRACE_MS &&
-    !slotPassedToday(schedule, now) // fork: today's missed slot runs late. See FORK.md.
-  );
+  return DateTime.toEpochMillis(now) - DateTime.toEpochMillis(dueAt) > MISSED_FIXED_TIME_GRACE_MS;
 }
 
 /**
- * fork: whether today's slot came earlier today. A server that was off at that
- * time runs it once, late, rather than waiting for the next slot. See FORK.md.
+ * fork: whether a fixed-time schedule's slot for today came earlier today. A
+ * scheduled task T3 missed then runs once, late, instead of being skipped. See FORK.md.
  */
-function slotPassedToday(schedule: ScheduledTaskSchedule, now: DateTime.DateTime): boolean {
-  const today = nextScheduledRunAt(
-    schedule,
-    DateTime.subtract(DateTime.startOf(now, "day"), { milliseconds: 1 }),
+export function slotPassedToday(schedule: ScheduledTaskSchedule, now: DateTime.DateTime): boolean {
+  if (schedule.type !== "fixed_time") return false;
+  const time = parseTimeOfDay(schedule.timeOfDay);
+  if (time === null) return false;
+  const today = DateTime.toParts(now);
+  if (
+    schedule.weekdays !== undefined &&
+    schedule.weekdays.length > 0 &&
+    !schedule.weekdays.includes(today.weekDay)
+  ) {
+    return false;
+  }
+  // Set on today itself: a lookup from yesterday can cross a daylight-saving gap into tomorrow.
+  const slot = DateTime.setParts(now, {
+    hour: time.hour,
+    minute: time.minute,
+    second: 0,
+    millisecond: 0,
+  });
+  return (
+    DateTime.toParts(slot).day === today.day &&
+    DateTime.toEpochMillis(slot) <= DateTime.toEpochMillis(now)
   );
-  return today !== null && DateTime.toEpochMillis(today) <= DateTime.toEpochMillis(now);
 }
 
 /**

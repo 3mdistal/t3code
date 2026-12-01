@@ -1570,10 +1570,17 @@ on time for, rather than skipping it with the missed one (#48502); that rule com
 when no slot is on time. A slot from an earlier day is still skipped, as
 upstream skips it, so T3 back at 12:08 AM Monday waits for the next Sunday. When T3 was off for days, the run it
 starts is today's, if today's slot has passed. One-time and interval tasks are unchanged: upstream already runs those
-late. `list_scheduled_tasks` (and `schedule_task`'s result) now carry `lastRunError`, the reason the Scheduled tasks
-page in Settings shows, whenever the last run failed or was skipped.
+late. So are workflows' `daily()` triggers, which share `isMissedFixedTimeRun` and document the ten-minute skip.
+`slotPassedToday` sets the time on today's date itself, because a lookup from the night before can cross a
+daylight-saving gap late in the evening (Nuuk's, from 23:00) into tomorrow. `list_scheduled_tasks` (and
+`schedule_task`'s result) now carry `lastRunError`, the reason the Scheduled tasks page in Settings shows, whenever
+the last run failed or was skipped.
 
-- `apps/server/src/scheduledTasks/Schedule.ts`: `slotPassedToday`, checked in `isMissedFixedTimeRun`.
+Not covered: a sweep that admits a due task, then waits more than a day behind another dispatch while a manual run
+moves the task on, dispatches whichever run is due when it resumes. Upstream has the same gap for on-time runs.
+
+- `apps/server/src/scheduledTasks/Schedule.ts`: `slotPassedToday`. `ScheduledTaskService.ts`: `runDueTasks` runs a
+  missed fixed-time task late when it's true and upstream's `currentFixedTimeSlot` finds no slot on time.
 - `packages/contracts/src/orchestratorMcp.ts`: `lastRunError` on `OrchestratorMcpScheduledTask`;
   `apps/server/src/mcp/OrchestratorMcpService.ts`: `scheduledTaskSummary` fills it.
 - Tests: `apps/server/src/scheduledTasks/Schedule.fork.test.ts`, the same-day case in
