@@ -18,6 +18,7 @@ import {
   type CommandResult,
   designatedRequirementOf,
   type Exec,
+  INSTALLED_INFO_COPY,
   installedSigningOf,
   InstallRefusal,
   type InstallScriptArgs,
@@ -27,6 +28,7 @@ import {
   MacAdHocUpdateInstallError,
   prepareUpdate,
   rememberDownloadedUpdate,
+  requirementFor,
   spawnInstallScript,
   squirrelRefusalMessage,
 } from "./MacAdHocUpdate.ts";
@@ -106,6 +108,19 @@ describe("fork ad hoc Mac update", () => {
     expect(designatedRequirementOf("Executable=/Applications/X.app/Contents/MacOS/X")).toBeNull();
     expect(listsSigningIdentity(IDENTITIES_WITH_LEAF, LEAF.toLowerCase())).toBe(true);
     expect(listsSigningIdentity(IDENTITIES_WITHOUT_LEAF, LEAF)).toBe(false);
+    // Only the fingerprint column counts, not a fingerprint that turns up in an identity's name.
+    expect(
+      listsSigningIdentity(`  1) 460EDCBDB5E0C05B19AD93655D366C11DE072195 "copy of ${LEAF}"`, LEAF),
+    ).toBe(false);
+  });
+
+  it("quotes the identifier in the requirement it signs with", () => {
+    expect(requirementFor("com.t3tools.T3 Code (Beta).app", LEAF.toLowerCase())).toBe(
+      `designated => identifier "com.t3tools.T3 Code (Beta).app" and certificate leaf = H"${LEAF}"`,
+    );
+    expect(requirementFor('odd"name\\x', LEAF)).toBe(
+      `designated => identifier "odd\\"name\\\\x" and certificate leaf = H"${LEAF}"`,
+    );
   });
 
   it("says when macOS refused the update's signature", () => {
@@ -413,11 +428,20 @@ function fakeMac(options: FakeMacOptions): FakeMac {
   return Object.assign(fake, { exec });
 }
 
+const INSTALLED_INFO =
+  "<plist><dict><key>CFBundleShortVersionString</key><string>0.1.6-alice.37</string></dict></plist>\n";
+
+/** An installed bundle with the Info.plist that staging keeps a copy of. */
+function makeInstalledBundle(bundle: string): void {
+  NodeFS.mkdirSync(NodePath.join(bundle, "Contents"), { recursive: true });
+  NodeFS.writeFileSync(NodePath.join(bundle, "Contents", "Info.plist"), INSTALLED_INFO);
+}
+
 async function withInstalledApp(run: (bundle: string, root: string) => Promise<void>) {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-mac-prepare-"));
   try {
     const bundle = NodePath.join(root, "T3 Code (Beta).app");
-    NodeFS.mkdirSync(bundle);
+    makeInstalledBundle(bundle);
     await run(bundle, root);
   } finally {
     NodeFS.rmSync(root, { recursive: true, force: true });
@@ -535,7 +559,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         const failure = await prepareFailure(bundle, mac);
         expect(failure).toBeInstanceOf(InstallRefusal);
         expect(shownMessage(failure)).toBe(
-          `This app is signed with a certificate (SHA-1 ${LEAF}) that isn't in your keychain, so the update can't be signed to match it. Nothing was changed.`,
+          `This app is signed with a certificate (SHA-1 ${LEAF}) whose signing identity isn't in your keychain, so the update can't be signed to match it. Nothing was changed.`,
         );
         expect(mac.signed).toEqual([]);
         expect(NodeFS.readdirSync(root)).toEqual(["T3 Code (Beta).app"]);
@@ -729,7 +753,7 @@ const installedApp = Effect.acquireRelease(
   Effect.sync(() => {
     const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-mac-handoff-"));
     const bundle = NodePath.join(root, "T3 Code (Beta).app");
-    NodeFS.mkdirSync(bundle);
+    makeInstalledBundle(bundle);
     return { root, bundle };
   }),
   ({ root }) => Effect.sync(() => NodeFS.rmSync(root, { recursive: true, force: true })),
@@ -749,6 +773,13 @@ effectDescribe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           expect(yield* run.effect).toBe(true);
           expect(run.scripts).toHaveLength(1);
           expect(run.scripts[0]?.target).toBe(bundle);
+          // The script checks the installed app against this copy before it swaps.
+          expect(
+            NodeFS.readFileSync(
+              NodePath.join(run.scripts[0]?.staging ?? "", INSTALLED_INFO_COPY),
+              "utf8",
+            ),
+          ).toBe(INSTALLED_INFO);
           expect(run.quit).toHaveBeenCalledOnce();
         }),
       ),
@@ -815,8 +846,9 @@ effectDescribe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
 const describePosix = describe.skipIf(HostProcess.Platform.defaultValue() === "win32");
 
 function makeApp(path: string, contents: string): void {
-  NodeFS.mkdirSync(path, { recursive: true });
+  NodeFS.mkdirSync(NodePath.join(path, "Contents"), { recursive: true });
   NodeFS.writeFileSync(NodePath.join(path, "build"), contents);
+  NodeFS.writeFileSync(NodePath.join(path, "Contents", "Info.plist"), `<plist>${contents}</plist>`);
 }
 
 function exited(child: NodeChildProcess.ChildProcess): Promise<number | null> {
@@ -850,6 +882,10 @@ async function withApps(run: (paths: Paths) => Promise<void>) {
     const staged = NodePath.join(staging, "T3 Code (Beta).app");
     makeApp(target, "old");
     makeApp(staged, "new");
+    NodeFS.copyFileSync(
+      NodePath.join(target, "Contents", "Info.plist"),
+      NodePath.join(staging, INSTALLED_INFO_COPY),
+    );
     await run({
       target,
       staging,
@@ -910,6 +946,29 @@ describePosix("fork ad hoc Mac install script", () => {
       } finally {
         app.kill();
       }
+    });
+  });
+
+  it("leaves an app another updater installed while it waited", async () => {
+    await withApps(async ({ target, staging, staged, log, swapper }) => {
+      // Alice's Mac runs an updater of its own, which may install a newer build first.
+      NodeFS.rmSync(target, { recursive: true });
+      makeApp(target, "newer");
+      const app = NodeChildProcess.spawn("true");
+      await exited(app);
+      const script = spawnInstallScript({
+        pid: app.pid ?? 0,
+        target,
+        staged,
+        staging,
+        relaunch: false,
+        logFile: log,
+        swapCommand: swapper,
+      });
+      expect(await exited(script)).toBe(1);
+      expect(buildOf(target)).toBe("newer");
+      expect(NodeFS.existsSync(staging)).toBe(false);
+      expect(NodeFS.readFileSync(log, "utf8")).toContain("changed after this update was staged");
     });
   });
 
