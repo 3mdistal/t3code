@@ -1255,7 +1255,8 @@ export const make = Effect.gen(function* () {
       cause,
     });
     if (Option.isSome(activeAction) && activeAction.value === "install") {
-      yield* recoverFailedInstall(error.message);
+      // fork: say when Squirrel.Mac refused the update's signature (FORK.md).
+      yield* recoverFailedInstall(MacAdHocUpdate.squirrelRefusalMessage(cause) ?? error.message);
       yield* logUpdaterError(error.message, {
         errorTag: error._tag,
         cause: describeUpdateErrorCause(error.cause),
