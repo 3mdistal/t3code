@@ -162,6 +162,9 @@ export class ElectronUpdaterDownloadUpdateError extends Schema.TaggedError<Elect
   }
 }
 
+// fork: see the message below.
+const isMacInstallError = Schema.is(MacAdHocUpdate.MacAdHocUpdateInstallError);
+
 export class ElectronUpdaterQuitAndInstallError extends Schema.TaggedError<ElectronUpdaterQuitAndInstallError>()(
   "ElectronUpdaterQuitAndInstallError",
   {
@@ -172,6 +175,8 @@ export class ElectronUpdaterQuitAndInstallError extends Schema.TaggedError<Elect
   },
 ) {
   override get message(): string {
+    // fork: the Mac's own install says what stopped it, since the sidebar shows this (FORK.md).
+    if (isMacInstallError(this.cause)) return this.cause.message;
     return `Electron updater failed to quit and install the update on channel ${this.channel ?? "default"} (silent: ${this.isSilent}, force run after: ${this.isForceRunAfter}).`;
   }
 }

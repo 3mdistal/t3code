@@ -1,12 +1,13 @@
 // @effect-diagnostics nodeBuiltinImport:off -- This macOS platform boundary runs codesign, ditto and a detached install script with Node.
 /**
- * fork: Squirrel.Mac only installs a build that meets the running app's designated requirement,
- * which for an ad hoc signature is that one build's hash. So these builds unpack the update beside
- * the app, and a detached script swaps the bundles once the app quits (FORK.md).
+ * fork: Squirrel.Mac never meets a fork release's ad hoc signature, so a Mac build without a Developer
+ * ID swaps in the update itself once it quits, first re-signing it with the installed app's own
+ * certificate when that app has one (FORK.md).
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import * as Effect from "effect/Effect";
@@ -20,7 +21,7 @@ const QUIT_WAIT_TENTHS = 1_200;
 const INSTALL_LOG_NAME = "mac-update-install.log";
 const QUARANTINE = "com.apple.quarantine";
 
-interface DownloadedUpdate {
+export interface DownloadedUpdate {
   readonly file: string;
   readonly version: string;
 }
@@ -46,6 +47,71 @@ export function isAdHocSignature(codesignDetails: string): boolean {
   return (
     /^Signature=adhoc$/m.test(codesignDetails) || codesignDetails.includes(UNSIGNED_DIAGNOSTIC)
   );
+}
+
+/**
+ * How the installed app is signed, from its `codesign -dv` details. Only an Apple-issued
+ * certificate carries a team ID; a self-signed one, like the certificate a Mac's own updater
+ * signs with, leaves it "not set".
+ */
+export type InstalledSigning = "ad-hoc" | "apple" | "certificate";
+
+export function installedSigningOf(codesignDetails: string): InstalledSigning {
+  if (isAdHocSignature(codesignDetails)) return "ad-hoc";
+  const team = /^TeamIdentifier=(.+)$/m.exec(codesignDetails)?.[1]?.trim();
+  return team !== undefined && team !== "not set" ? "apple" : "certificate";
+}
+
+/** The requirement in `codesign -d -r-` output, without its `designated =>` label. */
+export function designatedRequirementOf(output: string): string | null {
+  return /^designated => (.+)$/m.exec(output)?.[1]?.trim() ?? null;
+}
+
+/** The certificate SHA-1 a requirement binds with `certificate leaf = H"…"`, in upper case. */
+export function certificateLeafOf(requirement: string): string | null {
+  return /\bcertificate leaf = H"([0-9a-f]{40})"/i.exec(requirement)?.[1]?.toUpperCase() ?? null;
+}
+
+/**
+ * Whether `security find-identity -p codesigning` lists the identity. Without `-v` it lists
+ * self-signed identities too, which macOS calls untrusted but codesign still signs with.
+ */
+export function listsSigningIdentity(findIdentityOutput: string, sha1: string): boolean {
+  const wanted = sha1.toUpperCase();
+  return (findIdentityOutput.match(/\b[0-9A-Fa-f]{40}\b/g) ?? []).some(
+    (listed) => listed.toUpperCase() === wanted,
+  );
+}
+
+/** A failure the user sees as it is: it says what happened, and that nothing was changed. */
+export class InstallRefusal extends Schema.TaggedError<InstallRefusal>()(
+  "MacUpdateInstallRefusal",
+  {
+    reason: Schema.String,
+  },
+) {
+  override get message(): string {
+    return this.reason;
+  }
+}
+
+const isInstallRefusal = Schema.is(InstallRefusal);
+
+const SQUIRREL_SIGNATURE_REFUSAL =
+  /did not pass validation|failed to satisfy specified code requirement/;
+
+/**
+ * What to tell the user when Squirrel.Mac refuses an update for its signature, which otherwise
+ * reaches them as "install operation reported an error". Null for any other error.
+ */
+export function squirrelRefusalMessage(cause: unknown): string | null {
+  const message =
+    typeof cause === "object" && cause !== null && "message" in cause
+      ? String(cause.message)
+      : String(cause);
+  return SQUIRREL_SIGNATURE_REFUSAL.test(message)
+    ? "macOS refused the update because it isn't signed the way this app is. Nothing was changed."
+    : null;
 }
 
 /** The `.app` bundle that holds a macOS executable (`X.app/Contents/MacOS/X`), if any. */
@@ -105,57 +171,65 @@ fi
 exit "$status"
 `;
 
-interface CommandResult {
+export interface CommandResult {
   readonly code: number;
-  readonly output: string;
+  readonly stdout: string;
+  readonly stderr: string;
 }
 
-/** Resolves with the command's exit code and output; rejects if it can't start or times out. */
-function exec(command: string, args: ReadonlyArray<string>): Promise<CommandResult> {
-  return new Promise((resolve, reject) => {
+/** Runs a command and resolves with its exit code and output. Tests stand in for it. */
+export type Exec = (command: string, args: ReadonlyArray<string>) => Promise<CommandResult>;
+
+/** Rejects only if the command can't start or times out. */
+const execFile: Exec = (command, args) =>
+  new Promise((resolve, reject) => {
     NodeChildProcess.execFile(
       command,
       [...args],
       { timeout: COMMAND_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 },
       (error, stdout, stderr) => {
-        const output = `${stdout}${stderr}`;
-        if (error === null) resolve({ code: 0, output });
+        if (error === null) resolve({ code: 0, stdout, stderr });
         else if (typeof error.code === "number" && !error.killed) {
-          resolve({ code: error.code, output });
+          resolve({ code: error.code, stdout, stderr });
         } else reject(new Error(`${command} ${args.join(" ")} failed: ${error.message}`));
       },
     );
   });
+
+function commandFailed(command: string, args: ReadonlyArray<string>, result: CommandResult) {
+  const output = `${result.stdout}${result.stderr}`.trim();
+  return new Error(`${command} ${args.join(" ")} exited ${result.code}: ${output}`);
 }
 
-async function run(command: string, args: ReadonlyArray<string>): Promise<string> {
-  const { code, output } = await exec(command, args);
-  if (code !== 0) throw new Error(`${command} ${args.join(" ")} exited ${code}: ${output.trim()}`);
-  return output;
+async function run(exec: Exec, command: string, args: ReadonlyArray<string>) {
+  const result = await exec(command, args);
+  if (result.code !== 0) throw commandFailed(command, args, result);
+  return result;
 }
 
-async function isAdHocSigned(bundle: string): Promise<boolean> {
+async function installedSigning(exec: Exec, bundle: string): Promise<InstalledSigning> {
   // codesign writes its details to stderr, and exits 1 for code that isn't signed at all.
-  const { code, output } = await exec("/usr/bin/codesign", ["-dv", bundle]);
-  if (code !== 0 && !output.includes(UNSIGNED_DIAGNOSTIC)) {
-    throw new Error(`codesign -dv ${bundle} exited ${code}: ${output.trim()}`);
+  const result = await exec("/usr/bin/codesign", ["-dv", bundle]);
+  const details = `${result.stdout}${result.stderr}`;
+  if (result.code !== 0 && !details.includes(UNSIGNED_DIAGNOSTIC)) {
+    throw commandFailed("/usr/bin/codesign", ["-dv", bundle], result);
   }
-  return isAdHocSignature(output);
+  return installedSigningOf(details);
 }
 
-function readPlistString(bundle: string, key: string): Promise<string> {
-  return run("/usr/bin/plutil", [
+function readPlistString(exec: Exec, bundle: string, key: string): Promise<string> {
+  return run(exec, "/usr/bin/plutil", [
     "-extract",
     key,
     "raw",
     "-o",
     "-",
     NodePath.posix.join(bundle, "Contents", "Info.plist"),
-  ]).then((value) => value.trim());
+  ]).then(({ stdout }) => stdout.trim());
 }
 
 /** Unpacks the update beside the installed bundle and checks it is whole and the expected build. */
-async function stageUpdate(bundle: string, update: DownloadedUpdate) {
+async function stageUpdate(exec: Exec, bundle: string, update: DownloadedUpdate) {
   const staging = await NodeFSP.mkdtemp(
     NodePath.posix.join(
       NodePath.posix.dirname(bundle),
@@ -163,7 +237,7 @@ async function stageUpdate(bundle: string, update: DownloadedUpdate) {
     ),
   );
   try {
-    await run("/usr/bin/ditto", ["-x", "-k", update.file, staging]);
+    await run(exec, "/usr/bin/ditto", ["-x", "-k", update.file, staging]);
     const apps = (await NodeFSP.readdir(staging)).filter((entry) => entry.endsWith(".app"));
     const [app] = apps;
     if (apps.length !== 1 || app === undefined) {
@@ -171,9 +245,9 @@ async function stageUpdate(bundle: string, update: DownloadedUpdate) {
     }
     const staged = NodePath.posix.join(staging, app);
     const [installedId, stagedId, stagedVersion] = await Promise.all([
-      readPlistString(bundle, "CFBundleIdentifier"),
-      readPlistString(staged, "CFBundleIdentifier"),
-      readPlistString(staged, "CFBundleShortVersionString"),
+      readPlistString(exec, bundle, "CFBundleIdentifier"),
+      readPlistString(exec, staged, "CFBundleIdentifier"),
+      readPlistString(exec, staged, "CFBundleShortVersionString"),
     ]);
     if (stagedId !== installedId) {
       throw new Error(`The update is ${stagedId}, not ${installedId}.`);
@@ -181,14 +255,204 @@ async function stageUpdate(bundle: string, update: DownloadedUpdate) {
     if (stagedVersion !== update.version) {
       throw new Error(`The update is version ${stagedVersion}, not ${update.version}.`);
     }
-    await run("/usr/bin/codesign", ["--verify", "--deep", "--strict", staged]);
+    await run(exec, "/usr/bin/codesign", ["--verify", "--deep", "--strict", staged]);
     // The app downloaded the zip itself, so nothing should carry a quarantine flag. One that stays
     // would make Gatekeeper refuse the new app once the old one is gone. `xattr -dr` skips files
     // without the flag and fails on any other error.
-    await run("/usr/bin/xattr", ["-dr", QUARANTINE, staged]);
+    await run(exec, "/usr/bin/xattr", ["-dr", QUARANTINE, staged]);
     return { staging, staged };
   } catch (error) {
     await NodeFSP.rm(staging, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+/** Whether code passes a strict check and meets the requirement; codesign exits 3 when it doesn't. */
+async function satisfies(exec: Exec, code: string, requirement: string): Promise<boolean> {
+  const args = ["--verify", "--deep", "--strict", `-R=${requirement}`, code];
+  const result = await exec("/usr/bin/codesign", args);
+  if (result.code === 0) return true;
+  if (result.code === 3) return false;
+  throw commandFailed("/usr/bin/codesign", args, result);
+}
+
+const MACH_O_MAGICS = new Set([
+  "feedface",
+  "cefaedfe",
+  "feedfacf",
+  "cffaedfe",
+  "cafebabe",
+  "bebafeca",
+]);
+const CODE_BUNDLE_SUFFIXES = new Set([".app", ".framework", ".xpc", ".bundle"]);
+
+async function isMachO(file: string): Promise<boolean> {
+  const handle = await NodeFSP.open(file, "r");
+  try {
+    const magic = Buffer.alloc(4);
+    const { bytesRead } = await handle.read(magic, 0, 4, 0);
+    return bytesRead === 4 && MACH_O_MAGICS.has(magic.toString("hex"));
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Every Mach-O file and code bundle in the app, in signing order: deepest first, and files before
+ * bundles at the same depth, so each bundle is sealed after the code inside it. Symlinks are
+ * skipped; codesign follows a framework's `Versions/Current` itself.
+ */
+async function codeToSign(app: string): Promise<ReadonlyArray<string>> {
+  const found: Array<{ readonly path: string; readonly isBundle: boolean }> = [];
+  const walk = async (dir: string): Promise<void> => {
+    if (CODE_BUNDLE_SUFFIXES.has(NodePath.posix.extname(dir))) {
+      found.push({ path: dir, isBundle: true });
+    }
+    for (const entry of await NodeFSP.readdir(dir, { withFileTypes: true })) {
+      const path = NodePath.posix.join(dir, entry.name);
+      if (entry.isDirectory()) await walk(path);
+      else if (entry.isFile() && (await isMachO(path))) found.push({ path, isBundle: false });
+    }
+  };
+  await walk(app);
+  const depth = (path: string) => path.split("/").length;
+  return found
+    .toSorted(
+      (a, b) =>
+        depth(b.path) - depth(a.path) ||
+        Number(a.isBundle) - Number(b.isBundle) ||
+        (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
+    )
+    .map(({ path }) => path);
+}
+
+/** Code's entitlements as codesign reads them back, in plutil's canonical form, or "" for none. */
+async function entitlementsOf(exec: Exec, code: string, file: string): Promise<string> {
+  const { stdout } = await run(exec, "/usr/bin/codesign", [
+    "-d",
+    "--entitlements",
+    "-",
+    // Without --xml, current codesign prints a readable listing, not a plist.
+    "--xml",
+    code,
+  ]);
+  if (stdout.trim() === "") return "";
+  await NodeFSP.writeFile(file, stdout);
+  // Fails on a malformed plist, so nothing malformed gets signed in.
+  return (await run(exec, "/usr/bin/plutil", ["-convert", "xml1", "-o", "-", file])).stdout;
+}
+
+/**
+ * Signs the app inside-out with one keychain certificate, as this Mac's own updater does
+ * (teenylilconfig's mac-sign.py). Each piece of code keeps its identifier, entitlements and
+ * flags, gains the hardened runtime, and gets a designated requirement bound to the certificate.
+ */
+async function signWithCertificate(exec: Exec, app: string, sha1: string): Promise<void> {
+  const identity = sha1.toUpperCase();
+  const scratch = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-entitlements-"));
+  try {
+    for (const [index, code] of (await codeToSign(app)).entries()) {
+      const { stderr: details } = await run(exec, "/usr/bin/codesign", ["-d", "--verbose=4", code]);
+      const identifier = /^Identifier=(.+)$/m.exec(details)?.[1];
+      const flags = /flags=0x([0-9a-f]+)/i.exec(details)?.[1];
+      if (identifier === undefined || flags === undefined) {
+        throw new Error(`codesign did not report the identifier and flags of ${code}.`);
+      }
+      // Drops the ad hoc and linker-signed flags, keeps the rest, and adds the hardened runtime.
+      const options = (Number.parseInt(flags, 16) & ~0x20002) | 0x10000;
+      const entitlementsFile = NodePath.join(scratch, `${index}.plist`);
+      const before = await entitlementsOf(exec, code, entitlementsFile);
+      await run(exec, "/usr/bin/codesign", [
+        "--force",
+        "--sign",
+        identity,
+        "--timestamp=none",
+        "--options",
+        `0x${options.toString(16)}`,
+        "--identifier",
+        identifier,
+        "--requirements",
+        `=designated => identifier "${identifier}" and certificate leaf = H"${identity}"`,
+        ...(before === ""
+          ? []
+          : ["--entitlements", entitlementsFile, "--generate-entitlement-der"]),
+        code,
+      ]);
+      const after = await entitlementsOf(
+        exec,
+        code,
+        NodePath.join(scratch, `${index}.after.plist`),
+      );
+      if (after !== before) throw new Error(`Signing changed the entitlements of ${code}.`);
+    }
+  } finally {
+    await NodeFSP.rm(scratch, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Makes the staged app meet the installed app's designated requirement, re-signing it with the
+ * certificate that requirement names when it doesn't already. Refuses when that certificate isn't
+ * in the keychain, or the re-signed app still doesn't meet the requirement.
+ */
+async function matchInstalledRequirement(exec: Exec, installed: string, staged: string) {
+  const { stdout } = await run(exec, "/usr/bin/codesign", ["-d", "-r-", installed]);
+  const requirement = designatedRequirementOf(stdout);
+  if (requirement === null) {
+    throw new InstallRefusal({
+      reason:
+        "This app's signature states no designated requirement to check the update against. Nothing was changed.",
+    });
+  }
+  if (await satisfies(exec, staged, requirement)) return;
+  const leaf = certificateLeafOf(requirement);
+  if (leaf === null) {
+    throw new InstallRefusal({
+      reason:
+        "The update isn't signed the way this app is, and this app's signature names no certificate to re-sign it with. Nothing was changed.",
+    });
+  }
+  const identities = await run(exec, "/usr/bin/security", ["find-identity", "-p", "codesigning"]);
+  if (!listsSigningIdentity(identities.stdout, leaf)) {
+    throw new InstallRefusal({
+      reason: `This app is signed with a certificate (SHA-1 ${leaf}) that isn't in your keychain, so the update can't be signed to match it. Nothing was changed.`,
+    });
+  }
+  await signWithCertificate(exec, staged, leaf);
+  if (!(await satisfies(exec, staged, requirement))) {
+    throw new InstallRefusal({
+      reason:
+        "The re-signed update still doesn't meet this app's signature requirement. Nothing was changed.",
+    });
+  }
+}
+
+/**
+ * Stages the update for the install script, or returns null where Squirrel.Mac should install it:
+ * on an app with a Developer ID. On an app signed with any other certificate, the staged update
+ * must meet the installed app's designated requirement, re-signed with its certificate if need be.
+ */
+export async function prepareUpdate(options: {
+  readonly bundle: string;
+  readonly update: DownloadedUpdate | null;
+  readonly expectedVersion?: string;
+  readonly exec?: Exec;
+}): Promise<{ readonly staging: string; readonly staged: string } | null> {
+  const exec = options.exec ?? execFile;
+  const signing = await installedSigning(exec, options.bundle);
+  if (signing === "apple") return null;
+  const { update } = options;
+  if (update === null) throw new Error("No downloaded update to install.");
+  if (options.expectedVersion !== undefined && update.version !== options.expectedVersion) {
+    throw new Error(`The downloaded update is ${update.version}, not ${options.expectedVersion}.`);
+  }
+  const prepared = await stageUpdate(exec, options.bundle, update);
+  if (signing === "ad-hoc") return prepared;
+  try {
+    await matchInstalledRequirement(exec, options.bundle, prepared.staged);
+    return prepared;
+  } catch (error) {
+    await NodeFSP.rm(prepared.staging, { recursive: true, force: true });
     throw error;
   }
 }
@@ -243,13 +507,15 @@ export class MacAdHocUpdateInstallError extends Schema.TaggedError<MacAdHocUpdat
   { cause: Schema.Defect() },
 ) {
   override get message(): string {
-    return "Installing the update on an ad hoc-signed Mac build failed.";
+    return isInstallRefusal(this.cause)
+      ? this.cause.message
+      : "The update couldn't be prepared, so nothing was changed. The desktop log has the details.";
   }
 }
 
 /**
- * On an ad hoc-signed Mac build, stages the downloaded update, starts the install script and quits.
- * Succeeds with false wherever Squirrel.Mac should install instead.
+ * On a Mac build without a Developer ID, stages the downloaded update, starts the install script
+ * and quits. Succeeds with false wherever Squirrel.Mac should install instead.
  */
 export const installWithoutSquirrel = Effect.fn("MacAdHocUpdate.installWithoutSquirrel")(
   function* (options: {
@@ -266,15 +532,15 @@ export const installWithoutSquirrel = Effect.fn("MacAdHocUpdate.installWithoutSq
     if (bundle === null) return false;
     return yield* Effect.tryPromise({
       try: async () => {
-        if (!(await isAdHocSigned(bundle))) return false;
-        const update = downloadedUpdate;
-        if (update === null) throw new Error("No downloaded update to install.");
-        if (options.expectedVersion !== undefined && update.version !== options.expectedVersion) {
-          throw new Error(
-            `The downloaded update is ${update.version}, not ${options.expectedVersion}.`,
-          );
-        }
-        const { staging, staged } = await stageUpdate(bundle, update);
+        const prepared = await prepareUpdate({
+          bundle,
+          update: downloadedUpdate,
+          ...(options.expectedVersion !== undefined
+            ? { expectedVersion: options.expectedVersion }
+            : {}),
+        });
+        if (prepared === null) return false;
+        const { staging, staged } = prepared;
         try {
           await NodeFSP.mkdir(options.logDir, { recursive: true });
           await started(

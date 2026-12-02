@@ -617,47 +617,67 @@ Upstream's passkey entitlements need a provisioning profile for upstream's App I
 - Tests: `scripts/fork/versionScheme.test.ts` holds the plist to upstream's rendered entitlements and checks the
   ad hoc identity.
 
-### Ad hoc-signed Macs install their own updates (`fork:`)
+### Macs without a Developer ID install their own updates (`fork:`)
 
 electron-updater hands a Mac update to Squirrel.Mac, which only installs a build that meets the running app's
 designated requirement. An ad hoc signature's requirement is that one build's code hash, so Squirrel.Mac refuses
-every new build, and the sidebar's "restart and install" did nothing. On a bundle signed ad hoc, or not at all, the
-app now installs the update itself:
+every new build, and the sidebar's "restart and install" did nothing. A Mac that re-signs each release with a
+certificate of its own, as Alice's Mac does so that Screen Recording, Accessibility and Automation grants survive
+updates, has a requirement bound to that certificate, which the fork's ad hoc releases never meet either: Squirrel.Mac
+refused them with "Code signature … did not pass validation", and the sidebar said only "install operation reported
+an error". Unless the installed app has a Developer ID (a team ID), the app now installs the update itself:
 
 1. It unpacks the zip electron-updater already downloaded and checked against `latest-mac.yml` into a hidden folder
    beside the installed app, so the swap stays on one volume. The folder must hold one app, with the installed
    app's bundle ID, the version being installed, a valid signature, and no quarantine flag.
-2. It starts a detached script, waits until the script is running, and quits. The script waits for the app to
+2. On an app signed with a certificate that isn't Apple's, the staged app must also meet the installed app's
+   designated requirement (`codesign --verify --deep --strict -R=…`). When it doesn't, and the requirement binds a
+   certificate (`certificate leaf = H"…"`) that `security find-identity -p codesigning` lists, the app re-signs the
+   staged app inside-out with that certificate, as teenylilconfig's `mac-sign.py` does: every Mach-O file and code
+   bundle, deepest first, keeping each one's identifier, entitlements and flags, adding the hardened runtime, and
+   giving each a designated requirement bound to the certificate. It then checks the requirement again. If the
+   certificate isn't in the keychain, or the re-signed app still fails the check, it stops and says so, and nothing
+   changes. It never swaps in a build that would lose the certificate. On Alice's Mac, signing a copy of
+   0.1.13-alice.3 took 7 to 18 seconds and raised no keychain prompt.
+3. It starts a detached script, waits until the script is running, and quits. The script waits for the app to
    exit, swaps the two bundles, removes the folder with the old one in it, and reopens the app. The swap is one
    step (`renamex_np` with `RENAME_SWAP`, which `osascript` reaches through JavaScript's ObjC bridge), so the
    installed path is never empty, even if the script is killed or the Mac loses power. If the swap fails, as on a
    volume that can't do it, nothing moves: the old app reopens, and the sidebar says the update didn't apply. If
    the app hasn't quit after two minutes, it leaves everything as it was. It logs to `mac-update-install.log` in
    the app's log folder.
-3. If anything fails before the quit, such as unpacking, a check, or reading the installed app's signature,
-   nothing quits, and upstream's recovery reports the failed install as before.
+4. If anything fails before the quit, such as unpacking, a check, signing, or reading the installed app's signature,
+   nothing quits, and upstream's recovery reports the failed install. The sidebar shows the reason when the fork
+   knows it (a missing certificate, a requirement the update can't meet), and otherwise says the update couldn't be
+   prepared and that the desktop log has the details. When Squirrel.Mac refuses an update's signature, the sidebar
+   says that, instead of "install operation reported an error".
 
-A build with a Developer ID signature still goes through Squirrel.Mac, as do Windows and Linux. The app downloads
-the zip itself, so nothing quarantines the new build, and the `xattr` step is only for the first install from a
-`.dmg`. A Mac on a release older than this patch updates by hand once. Drop this patch when the fork's Mac builds
-are signed with a Developer ID.
+The signer is TypeScript in the app rather than a copy of `mac-sign.py`, because macOS doesn't ship Python 3 (its
+`/usr/bin/python3` only offers to install the developer tools). A build with a Developer ID signature still goes
+through Squirrel.Mac, as do Windows and Linux. The app downloads the zip itself, so nothing quarantines the new
+build, and the `xattr` step is only for the first install from a `.dmg`. A Mac on a release older than this patch
+updates by hand once; a certificate-signed Mac needs a release with the re-signing step before its button works.
+Drop this patch when the fork's Mac builds are signed with a Developer ID.
 
-- `apps/desktop/src/updates/MacAdHocUpdate.ts` (fork only): the signature check, the staging and its checks, and
-  the install script.
+- `apps/desktop/src/updates/MacAdHocUpdate.ts` (fork only): the signature checks, the staging and its checks, the
+  re-signing, and the install script.
 - `apps/desktop/src/electron/ElectronUpdater.ts`: `quitAndInstall` tries it before Squirrel.Mac, and takes the app's
-  log folder and the version being installed.
-- `apps/desktop/src/updates/DesktopUpdates.ts`: keeps the downloaded zip once the update is offerable, and passes
-  the log folder and the downloaded version.
+  log folder and the version being installed. Its install error shows the fork's own reason when it has one.
+- `apps/desktop/src/updates/DesktopUpdates.ts`: keeps the downloaded zip once the update is offerable, passes the log
+  folder and the downloaded version, and names Squirrel.Mac's signature refusal.
 - `.github/workflows/fork-mac-update-check.yml` and `scripts/fork/smoke-mac-update.ts`: on pull requests that touch
   the updater, a GitHub macOS runner packages one bundle as two versions, installs the older one in
   `/Applications`, and updates it to the newer one through the app's own update calls, from a local feed. The new
   build must be in place, signed, swapped in one step, and still running 15 seconds after it reopens, with no
   staging folder left. First the last release without this patch tries the same update and must stay as it was.
   Each launch first deletes the app's `t3code Safe Storage` keychain key, since a key another build made would hold
-  the app on a keychain prompt nobody answers there.
-- Tests: `apps/desktop/src/updates/MacAdHocUpdate.fork.test.ts` covers the signature check and the bundle path, and
+  the app on a keychain prompt nobody answers there. It covers the ad hoc route only.
+- Tests: `apps/desktop/src/updates/MacAdHocUpdate.fork.test.ts` covers the signature checks and the bundle path, and
   runs the install script against temporary folders, with a stand-in for macOS's swap: a normal swap, an app that
-  doesn't quit, and a refused swap. Off macOS it also runs the script's own swap, which must move nothing.
+  doesn't quit, and a refused swap. Off macOS it also runs the script's own swap, which must move nothing. With
+  stand-ins for codesign and security, it routes four installed signatures: a certificate in the keychain (re-signed
+  inside-out, checked before and after), a certificate that isn't (refused, nothing staged left), ad hoc (staged as
+  it came), and a Developer ID (left to Squirrel.Mac). It also checks the messages the sidebar shows.
 
 ### Update notes show the newest patches (`fork:`)
 
@@ -1702,7 +1722,7 @@ never downloads or installs an update on its own. Headless servers update with `
   `APPLE_API_KEY`, `APPLE_API_KEY_ID` and `APPLE_API_ISSUER`. Without them, they're signed ad hoc: after the first
   install from a `.dmg`, clear the quarantine flag once with
   `xattr -dr com.apple.quarantine "/Applications/T3 Code (Beta).app"`. Squirrel.Mac refuses ad hoc-signed updates,
-  so those builds install their own (see "Ad hoc-signed Macs install their own updates"). The keychain also trusts
+  so those builds install their own (see "Macs without a Developer ID install their own updates"). The keychain also trusts
   only the build that made the app's `t3code Safe Storage` key, so each new ad hoc build asks once for keychain
   access when it first opens, whether it was installed by hand or updated itself.
 
