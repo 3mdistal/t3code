@@ -392,27 +392,46 @@ Alice's vault and task board link to agents' threads as `t3-thread://v1/<threadI
 which is ignored, or as `t3-thread://v2/<environmentId>/<threadId>`. The desktop app opens them like upstream's
 `t3code://threads/<environmentId>/<threadId>`: from a launch, a second instance or macOS's open-url, focusing the
 window and opening the thread once the renderer is ready. IDs are read raw, as the vault writes them, because some
-thread IDs hold a literal `%3A`. A v1 link has no environment, so the renderer takes the one whose thread list has
-the thread, preferring this machine's. A v2 link needs its environment connected, and otherwise shows "Could not open
-the link".
+thread IDs hold a literal `%3A`. A v1 link has no environment, so the renderer takes the connected machine whose
+thread list has the thread, preferring this machine's. A disconnected machine's list doesn't count: it can still hold
+rows cached from before. A v2 link opens on its own machine when that machine is connected and its list has the
+thread.
 
-A thread no list has shows "Looking for the thread…" and waits up to 5 s for the lists to load. If none has it then,
-the app asks each connected machine's server for it by ID (a v2 link asks only its own machine), with the same HTTP
-snapshot request the thread page loads a thread with, so the answer is that server's, never a copy cached in the
-app. A 404 can mean the thread isn't created yet, so, like the thread page, it asks once more 250 ms later; only a
-second 404 or a deleted thread counts as "not there". Each machine gets 5 s in all; one that hasn't answered by then
-counts as unchecked. The first machine that has the thread opens it without waiting for slower ones. Otherwise the
-link stays where Alice was and says why, rather than landing on the new-thread screen: the thread is archived on a
-named machine (upstream's thread page doesn't open archived threads); it may be on the named machines T3 couldn't
-check (not connected, still connecting, or no answer in time); T3 is still loading its list of machines; or, only
-when that list is loaded and every saved machine answered without it, "Thread not found". The list of machines is
-read again just before reporting. A link to a thread the tag filter would keep the thread page from showing (a hidden
-listed thread, or, while any machine hides tags, one off the list without a listed, visible parent; the same rule as
-`ThreadRouteView.tsx`) says "It's hidden by the tag filter" instead of opening. A lookup is dropped, with no message
-and its requests and timers released, when another link arrives, Alice moves to another page, or the app's link
-handler goes away. Installed Windows and macOS builds register the scheme: Windows at startup with
-`setAsDefaultProtocolClient`, macOS through the app's `Info.plist` as well. Linux and development builds don't, and
-the phone app doesn't read these links; it does read upstream's `t3code://` form.
+A thread no connected list has shows "Looking for the thread…" and waits up to 5 s for the lists to load. If none has
+it then, the app asks each connected machine's server for it by ID (a v2 link asks only its own machine), with the
+same HTTP snapshot request the thread page loads a thread with, so the answer is that server's, never a copy cached
+in the app. A 404 can mean the thread isn't created yet, so, like the thread page, it asks once more 250 ms later;
+only a second 404 or a deleted thread counts as "not there". Each machine gets 5 s in all; one that hasn't answered
+by then counts as unchecked. The first machine that has the thread opens it without waiting for slower ones.
+Otherwise the link stays where Alice was and says why, rather than landing on the new-thread screen:
+
+- the thread is archived on a named machine (upstream's thread page doesn't open archived threads);
+- the thread is on a named machine T3 can't reach now: the saved machine a v2 link names, or one whose list had a v1
+  link's thread, when that machine isn't connected or doesn't answer in time;
+- a v1 link's thread may be on the named machines T3 couldn't check (not connected, still connecting, or no answer in
+  time);
+- a v2 link names a machine this app has never been connected to;
+- T3 is still loading its list of machines (its catalog isn't ready yet);
+- or, only when that list is loaded and every machine the thread could be on answered without it, "Thread not
+  found".
+
+The list of machines is read again just before reporting. A link to a thread the tag filter would keep the thread
+page from showing (a hidden listed thread, or, while any machine hides tags, one off the list without a listed,
+visible parent; the same rule as `ThreadRouteView.tsx`) says "It's hidden by the tag filter" instead of opening. If
+Alice dismisses the loading toast, the answer comes as a toast of its own, and an unexpected failure says "Could not
+open the link".
+
+A thread link is dropped, with no message and its requests and timers released, when another link arrives, whether
+it is still queued behind an earlier link (a pairing confirmation, say) or already looking; when Alice moves to
+another page while it runs; or when the app's link handler goes away. Moving to another page means a route change to
+a new path, except one that replaces `/`. Electron opens the app at `/`, and the app's own launch redirects replace
+it: the index route's new draft once the first project arrives, and a server welcome's bootstrap thread. A link
+delivered at launch outlives them and still opens its thread afterwards. A queued link watches the route only once it
+runs, so an earlier link that opens a page doesn't cancel it.
+
+Installed Windows and macOS builds register the scheme: Windows at startup with `setAsDefaultProtocolClient`, macOS
+through the app's `Info.plist` as well. Linux and development builds don't, and the phone app doesn't read these
+links; it does read upstream's `t3code://` form.
 
 - `packages/shared/src/promptLinks.ts`: `readThreadLink` and `THREAD_LINK_SCHEME`.
 - `apps/desktop/src/app/DesktopClerk.ts`: hands thread links to the renderer and registers the scheme.
@@ -422,7 +441,7 @@ the phone app doesn't read these links; it does read upstream's `t3code://` form
 - Tests: `packages/shared/src/promptLinks.fork.test.ts`, `apps/desktop/src/app/DesktopClerk.fork.test.ts`,
   `apps/web/src/components/desktop/threadLinkTarget.fork.test.ts` and the thread-link tests in
   `apps/web/src/components/desktop/DesktopWebLinkCoordinator.browser.test.tsx`, which run the lookup against a
-  stand-in for each machine's server.
+  stand-in for each machine's server, and the launch redirects with the real router.
 
 ### Thread tags (`fork:`)
 

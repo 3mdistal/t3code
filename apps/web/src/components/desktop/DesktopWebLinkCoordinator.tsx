@@ -10,7 +10,7 @@ import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@t3tools/contract
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { promptLinkAppPath, readThreadLink, type ThreadLink } from "@t3tools/shared/promptLinks";
 import { readPairingAppLink, resolveRemotePairingTarget } from "@t3tools/shared/remote";
-import { useRouter } from "@tanstack/react-router";
+import { type RouterHistory, useRouter } from "@tanstack/react-router";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -148,13 +148,24 @@ type ToastOptions = Parameters<typeof toastManager.add>[0];
 
 /**
  * fork: a thread link's loading toast, shown at most once. `report` turns it into the link's
- * result, or adds the result if it never showed; `close` drops it if it's still loading.
+ * result, or adds the result as a new toast if it never showed or Alice dismissed it (an update to
+ * a closed toast is dropped); `close` drops it if it's still loading.
  */
 function lookingToast(title: string) {
+  let shown = false;
   let id: string | null = null;
   return {
     show: () => {
-      if (id === null) id = toastManager.add({ type: "loading", title });
+      if (shown) return;
+      shown = true;
+      const added = toastManager.add({
+        type: "loading",
+        title,
+        onClose: () => {
+          if (id === added) id = null;
+        },
+      });
+      id = added;
     },
     report: (toast: ToastOptions) => {
       if (id === null) toastManager.add(toast);
@@ -168,11 +179,17 @@ function lookingToast(title: string) {
   };
 }
 
-/** fork: the saved machines, and whether that list itself has finished loading. */
-const readRoster = () => ({
-  environments: appAtomRegistry.get(environmentSummaries.environmentsAtom),
-  catalogLoaded: AsyncResult.isSuccess(appAtomRegistry.get(environmentCatalog.catalogAtom)),
-});
+/**
+ * fork: the saved machines, and whether that list itself has finished loading. The catalog starts
+ * as a Success that isn't ready yet, so only `isReady` says it has loaded.
+ */
+const readRoster = () => {
+  const catalog = appAtomRegistry.get(environmentCatalog.catalogAtom);
+  return {
+    environments: appAtomRegistry.get(environmentSummaries.environmentsAtom),
+    catalogReady: AsyncResult.isSuccess(catalog) && catalog.value.isReady,
+  };
+};
 
 /** fork: what the thread route's tag-filter check reads (ThreadRouteView.tsx). */
 const readTagFilterView = (): TagFilterView => {
@@ -191,6 +208,22 @@ const readKnownThreads = (): KnownThreads => ({
   primaryEnvironmentId: readPrimaryEnvironmentId(),
   connectedEnvironmentIds: appAtomRegistry.get(environmentSummaries.connectedEnvironmentIdsAtom),
 });
+
+/**
+ * fork: calls `onLeave` when the route moves to another path, except for the app's own launch
+ * redirects. The index route's new draft and a server welcome's bootstrap thread both replace `/`
+ * (`_chat.index.tsx`, `__root.tsx`), where Electron opens the app, so a link delivered at launch
+ * outlives them; Alice's own navigations push, or start somewhere other than `/`.
+ */
+const watchForLeaving = (history: RouterHistory, onLeave: () => void) => {
+  let pathname = history.location.pathname;
+  return history.subscribe(({ location, action }) => {
+    const from = pathname;
+    pathname = location.pathname;
+    if (pathname === from || (action.type === "REPLACE" && from === "/")) return;
+    onLeave();
+  });
+};
 
 /**
  * HTML files are served by this machine's environment, so only its threads can
@@ -318,12 +351,11 @@ export function DesktopWebLinkCoordinator() {
     signal: AbortSignal,
   ): Promise<UnlistedThreadOutcome | null> =>
     new Promise((resolve) => {
-      const onLink = (entry: { readonly environmentId: EnvironmentId }) =>
-        onlyEnvironmentId === null || entry.environmentId === onlyEnvironmentId;
       const asked = readRoster().environments.filter(
-        (entry) => entry.connectionState === "connected" && onLink(entry),
+        (entry) =>
+          entry.connectionState === "connected" &&
+          (onlyEnvironmentId === null || entry.environmentId === onlyEnvironmentId),
       );
-      const askedIds = new Set(asked.map((entry) => entry.environmentId));
       const lookups: Array<UnlistedThreadInput["lookups"][number]> = [];
       // Ending the lookup releases every request still out.
       const lookupScope = new AbortController();
@@ -342,11 +374,16 @@ export function DesktopWebLinkCoordinator() {
         return unlistedThreadOutcome({
           threadId,
           primaryEnvironmentId: readPrimaryEnvironmentId(),
+          linkEnvironmentId: onlyEnvironmentId,
           lookups,
-          uncheckedLabels: roster.environments
-            .filter((entry) => onLink(entry) && !askedIds.has(entry.environmentId))
-            .map((entry) => entry.environmentLabel),
-          catalogLoaded: roster.catalogLoaded,
+          machines: roster.environments.map((entry) => ({
+            environmentId: entry.environmentId,
+            label: entry.environmentLabel,
+          })),
+          listedOn: readKnownThreads()
+            .threadRefs.filter((ref) => ref.threadId === threadId)
+            .map((ref) => ref.environmentId),
+          catalogReady: roster.catalogReady,
         });
       };
       if (signal.aborted) return cancel();
@@ -366,33 +403,32 @@ export function DesktopWebLinkCoordinator() {
     });
 
   const unlistedThreadToast = (outcome: Exclude<UnlistedThreadOutcome, { kind: "open" }>) => {
-    const title = gt("Could not open the thread");
-    if (outcome.kind === "archived") {
-      return stackedThreadToast({
-        type: "error",
-        title,
-        description: gt(
-          "It's archived on {machine}. Unarchive it in Settings › Archive to open it.",
-          { machine: outcome.label },
-        ),
-      });
+    const failed = (description: string) =>
+      stackedThreadToast({ type: "error", title: gt`Could not open the thread`, description });
+    switch (outcome.kind) {
+      case "archived":
+        return failed(
+          gt`It's archived on ${{ machine: outcome.label }}. Unarchive it in Settings › Archive to open it.`,
+        );
+      case "unreachable":
+        return failed(
+          gt`The thread is on ${{ machine: outcome.label }}, but T3 can't reach that machine right now.`,
+        );
+      case "unchecked":
+        return failed(
+          gt`The thread may be on ${{ machines: new Intl.ListFormat(locale, { type: "disjunction" }).format(outcome.labels) }}. T3 couldn't check there.`,
+        );
+      case "unknown-machine":
+        return failed(gt`The thread is on a machine this app hasn't been connected to.`);
+      case "machines-loading":
+        return failed(gt`T3 is still loading its machines. Try the link again in a moment.`);
+      case "not-found":
+        return stackedThreadToast({
+          type: "error",
+          title: gt`Thread not found`,
+          description: gt`No connected machine has this thread. It may have been deleted.`,
+        });
     }
-    if (outcome.kind === "unreachable") {
-      const machines = new Intl.ListFormat(locale, { type: "disjunction" }).format(outcome.labels);
-      return stackedThreadToast({
-        type: "error",
-        title,
-        description:
-          outcome.labels.length > 0
-            ? gt("The thread may be on {machines}. T3 couldn't check there.", { machines })
-            : gt("T3 is still loading its machines. Try the link again in a moment."),
-      });
-    }
-    return stackedThreadToast({
-      type: "error",
-      title: gt("Thread not found"),
-      description: gt("No connected machine has this thread. It may have been deleted."),
-    });
   };
 
   // fork: at launch the thread lists may still be loading, so a thread none lists waits for them
@@ -400,6 +436,7 @@ export function DesktopWebLinkCoordinator() {
   // opened or reported once `signal` aborts (see FORK.md).
   const openThreadLink = async (
     link: ThreadLink,
+    url: string,
     signal: AbortSignal,
     beforeNavigate: () => void,
   ) => {
@@ -414,10 +451,6 @@ export function DesktopWebLinkCoordinator() {
         await waitForLists(signal, !localEnvironmentDisabled);
         if (signal.aborted) return;
         target = threadLinkTarget(link, readKnownThreads());
-      }
-      if (target === null && linkEnvironmentId !== null) {
-        report(failureToast(gt("No connected environment has this thread.")));
-        return;
       }
       let parentKey: string | null = null;
       if (target === null || !readTagFilterView().isListed(threadKey(target))) {
@@ -448,22 +481,24 @@ export function DesktopWebLinkCoordinator() {
         params: buildThreadRouteParams(target),
       });
     };
+    // An unexpected failure is reported like any other link's, unless the link was cancelled.
     // A link that ends any other way, opened or cancelled, takes its loading toast with it.
-    await follow().finally(looking.close);
+    await follow()
+      .catch((error: unknown) => {
+        if (!signal.aborted) report(failureToast(thrownErrorMessage(error, m) ?? url));
+      })
+      .finally(looking.close);
   };
 
-  // fork: a thread link is cancelled by the next link, by moving to another page, or by the
-  // coordinator going away, so a slow lookup never acts late or holds the links behind it.
-  const runThreadLink = async (link: ThreadLink) => {
+  // fork: a thread link is cancelled by the next link, queued or running, by Alice moving to
+  // another page while it runs, or by the coordinator going away, so a slow lookup never acts late
+  // or holds the links behind it. The app's own launch redirects don't cancel it (watchForLeaving).
+  const runThreadLink = async (link: ThreadLink, url: string, pending: AbortController) => {
     const lifetime = lifetimeRef.current;
-    if (lifetime === null || lifetime.signal.aborted) return;
-    const pending = new AbortController();
-    pendingThreadLinkRef.current = pending;
+    if (lifetime === null || lifetime.signal.aborted || pending.signal.aborted) return;
     const signal = AbortSignal.any([pending.signal, lifetime.signal]);
-    const stopWatchingRoute = router.subscribe("onBeforeNavigate", (event) => {
-      if (event.pathChanged) pending.abort();
-    });
-    await openThreadLink(link, signal, stopWatchingRoute).finally(() => {
+    const stopWatchingRoute = watchForLeaving(router.history, () => pending.abort());
+    await openThreadLink(link, url, signal, stopWatchingRoute).finally(() => {
       stopWatchingRoute();
       if (pendingThreadLinkRef.current === pending) pendingThreadLinkRef.current = null;
     });
@@ -506,12 +541,6 @@ export function DesktopWebLinkCoordinator() {
   });
 
   const openLink = useEffectEvent(async (url: string) => {
-    // fork: the vault's `t3-thread://` links open their thread (see FORK.md).
-    const threadLink = readThreadLink(url);
-    if (threadLink !== null) {
-      await runThreadLink(threadLink);
-      return;
-    }
     const pairingUrl = readPairingAppLink(url);
     if (pairingUrl !== null) {
       await pairFromLink(pairingUrl);
@@ -545,8 +574,13 @@ export function DesktopWebLinkCoordinator() {
   });
 
   const receiveLink = useEffectEvent((url: string) => {
-    // fork: a new link means the user has moved on from a thread link still being looked up.
+    // fork: a new link means the user has moved on from a thread link still queued or looked up.
     pendingThreadLinkRef.current?.abort();
+    // fork: the vault's `t3-thread://` links open their thread (see FORK.md).
+    const threadLink = readThreadLink(url);
+    const thread =
+      threadLink === null ? null : { link: threadLink, pending: new AbortController() };
+    pendingThreadLinkRef.current = thread?.pending ?? null;
     const lifetime = lifetimeRef.current?.signal;
     // A connected server publishes its config before its project snapshot, so a source control
     // link delivered at launch would miss its project and fall through to the browser. Hold
@@ -559,7 +593,11 @@ export function DesktopWebLinkCoordinator() {
         : Promise.resolve();
     void hold.then(() => {
       if (lifetime?.aborted) return;
-      queueRef.current = queueRef.current.then(() => openLink(url)).catch(() => undefined);
+      queueRef.current = queueRef.current
+        .then(() =>
+          thread === null ? openLink(url) : runThreadLink(thread.link, url, thread.pending),
+        )
+        .catch(() => undefined);
     });
   });
 
