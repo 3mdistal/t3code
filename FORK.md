@@ -643,7 +643,8 @@ an error". Unless the installed app has a Developer ID (a team ID), the app now 
 1. It unpacks the zip electron-updater already downloaded and checked against `latest-mac.yml` into a hidden folder
    beside the installed app, so the swap stays on one volume. The folder must hold one app, a real folder rather
    than a link (checked before anything reads it), with the installed app's bundle ID, the version being installed,
-   and a valid signature. On every route it then clears any quarantine flag from the staged app.
+   and a valid signature. On every route it then clears any quarantine flag from the staged app (`xattr -drs`,
+   which acts on a link inside the app itself, never on what it points to).
 2. On an app signed with a certificate that isn't Apple's, it reads the installed app's designated requirement,
    whether the signature states it (`designated => …`) or codesign derives it (`# designated => …`). It goes on only
    when that requirement is exactly `identifier "…" and certificate leaf = H"…"` or `… certificate root = H"…"`.
@@ -652,35 +653,38 @@ an error". Unless the installed app has a Developer ID (a team ID), the app now 
    requirement (`codesign --verify --deep --strict -R=…`). When it doesn't, and `security find-identity -p
    codesigning` lists the certificate the requirement names, the app re-signs the staged app inside-out with that
    certificate, as teenylilconfig's `mac-sign.py` does: each signing object once, deepest first, where a bundle's
-   own executable is signed through its bundle and a Java class file (which shares the universal-binary magic) isn't
-   taken for code. Each keeps its identifier, entitlements and flags, gains the hardened runtime, and gets a
-   designated requirement bound to the certificate, with the identifier quoted so a quote or backslash in it can't
-   change the requirement. A universal binary's entitlements are read per architecture, and slices that differ are
-   refused rather than merged; a library that has entitlements keeps them with `--force-library-entitlements` where
-   codesign takes it. It then checks the requirement again. If the keychain has no signing identity for that
+   own executable is signed through its bundle, a framework version other than `Versions/Current` (however that
+   link is written, `A` or `./A`) through its own folder, and a Java class file (which shares the universal-binary
+   magic) isn't taken for code. Each keeps its identifier, entitlements and flags, gains the hardened runtime, and
+   gets a designated requirement bound to the certificate, with the identifier quoted so a quote or backslash in it
+   can't change the requirement. A universal binary's entitlements are read per architecture, and slices that differ
+   are refused rather than merged. A library that has entitlements is signed with `--force-library-entitlements`,
+   which macOS 15 needs to keep them; only codesign calling it an unrecognized option drops the flag, and any other
+   failure stops the install. It then checks the requirement again. If the keychain has no signing identity for that
    certificate (matched on the fingerprint column of `security find-identity`, not on a name), or the re-signed app
-   still fails the check, it stops and says so, and nothing changes. A `certificate root` requirement can only be met when that root is itself a signing identity in the
-   keychain, as a self-signed certificate is. On Alice's Mac, signing a copy of 0.1.13-alice.3 took 7 to 18 seconds
-   and raised no keychain prompt.
+   still fails the check, it stops and says so, and nothing changes. A leaf issued under the root would also meet a
+   `certificate root` requirement, but the app signs only with the root itself, so that requirement goes on only when
+   the root is a signing identity in the keychain, as a self-signed certificate is. On Alice's Mac, signing a copy of
+   0.1.13-alice.3 took 5 to 18 seconds and raised no keychain prompt.
 3. Before unpacking, staging keeps a copy of the installed app's `Info.plist`. It then starts a detached script,
    waits until the script is running, and quits. The script waits for the app to exit, checks that the installed
-   app's `Info.plist` still matches that copy, swaps the two bundles, removes the folder with the old one in it,
-   and reopens the app. The check keeps it from replacing a build that another updater, such as Alice's own Mac
-   updater, installed while it waited: then it removes the staged update, reopens the app that's there, and logs
-   why. The swap is one
-   step (`renamex_np` with `RENAME_SWAP`, which `osascript` reaches through JavaScript's ObjC bridge), so the
-   installed path is never empty, even if the script is killed or the Mac loses power. If the swap fails, as on a
-   volume that can't do it, nothing moves: the old app reopens, and the sidebar says the update didn't apply. If
-   the app hasn't quit after two minutes, it leaves everything as it was. It logs to `mac-update-install.log` in
-   the app's log folder.
+   app's `Info.plist` still matches that copy, swaps the two bundles, removes the folder with the old one in it, and
+   reopens the app. The check keeps it from replacing a build that another updater, such as Alice's own Mac updater,
+   installed while it waited: then it removes the staged update, reopens the app that's there, and logs why. The
+   swap is one step (`renamex_np` with `RENAME_SWAP`, which `osascript` reaches through JavaScript's ObjC bridge), so
+   the installed path is never empty, even if the script is killed or the Mac loses power. If the swap fails, as on
+   a volume that can't do it, nothing moves: the old app reopens, and the sidebar says the update didn't apply. If
+   the app hasn't quit after two minutes, it leaves everything as it was. It logs to `mac-update-install.log` in the
+   app's log folder.
 4. If anything fails before the quit, such as unpacking, a check, signing, or reading the installed app's signature,
    nothing quits, and upstream's recovery reports the failed install. The sidebar shows the reason when the fork
    knows it (a missing certificate, a requirement the update can't meet), and otherwise says the update couldn't be
    prepared and that the desktop log has the details. If the install is interrupted before the handoff, it removes
    the staged app and neither starts the script nor quits; a script that already started is stopped. When
    Squirrel.Mac refuses an update because it "failed to satisfy specified code requirement", the sidebar says the
-   update isn't signed the way the app is; any other "did not pass validation", such as a damaged resource seal, is
-   reported as a signature that didn't pass validation. Both replace "install operation reported an error".
+   update isn't signed the way the app is; any other "Code signature at URL … did not pass validation" from
+   Squirrel.Mac, such as a damaged resource seal, is reported as a signature that didn't pass validation. Both replace
+   "install operation reported an error".
 
 The signer is TypeScript in the app rather than a copy of `mac-sign.py`, because macOS doesn't ship Python 3 (its
 `/usr/bin/python3` only offers to install the developer tools). A build with a Developer ID signature still goes
@@ -701,23 +705,26 @@ Drop this patch when the fork's Mac builds are signed with a Developer ID.
   `/Applications`, and updates it to the newer one through the app's own update calls, from a local feed. The new
   build must be in place, signed, swapped in one step, and still running 15 seconds after it reopens, with no
   staging folder left. First the last release without this patch tries the same update and must stay as it was.
-  Each launch first deletes the app's `t3code Safe Storage` keychain key, since a key another build made would hold
-  the app on a keychain prompt nobody answers there. It covers the ad hoc route only.
+  Then the older build, signed with a throwaway self-signed certificate in a throwaway keychain the way Alice's own
+  Mac updater signs hers, updates the same way, so the app re-signs the update with real codesign; the new build
+  must also meet the older one's requirement. A step on its own checks that `xattr -drs` clears a folder without
+  touching what its links point to. Each launch first deletes the app's `t3code Safe Storage` keychain key, since a
+  key another build made would hold the app on a keychain prompt nobody answers there.
 - Tests: `apps/desktop/src/updates/MacAdHocUpdate.fork.test.ts` covers the signature checks and the bundle path, and
   runs the install script against temporary folders, with a stand-in for macOS's swap: a normal swap, an app that
-  doesn't quit, an app another updater replaced while the script waited, and a refused swap. Off macOS it also runs the script's own swap, which must move nothing. With
-  stand-ins for codesign, security, ditto, plutil and xattr, whose requirement check passes only for code last
-  signed with the requirement's identifier and certificate, it routes four installed signatures: a certificate in
-  the keychain (re-signed inside-out, each signing object once, checked before and after), a certificate that isn't
-  (refused, nothing staged left), ad hoc (staged as it came), and a Developer ID (left to Squirrel.Mac). It also
-  covers a fingerprint that appears only in an identity's name (not counted), an identifier with a quote and a
-  backslash in the requirement it signs with, a derived `# designated =>` root requirement, an update that already
-  matches, an identifier-only
-  requirement (refused), a re-signed update that still fails, a command that times out, a staged `.app` that links
-  out of its folder (refused on both routes before anything reads it), a Java class file, universal binaries whose
-  slices' entitlements agree and differ, library entitlements, an interrupted install that must not hand off, and
-  the messages the sidebar shows. None of it runs the real codesign; a macOS run with a throwaway keychain is still
-  missing.
+  doesn't quit, an app another updater replaced while the script waited, and a refused swap. Off macOS it also runs
+  the script's own swap, which must move nothing. With stand-ins for codesign, security, ditto, plutil and xattr,
+  whose requirement check passes only for code last signed with the requirement's identifier and certificate, it
+  routes four installed signatures: a certificate in the keychain (re-signed inside-out, each signing object once,
+  checked before and after), a certificate that isn't (refused, nothing staged left), ad hoc (staged as it came), and
+  a Developer ID (left to Squirrel.Mac). It also covers a fingerprint that appears only in an identity's name (not
+  counted), an identifier with a quote and a backslash in the requirement it signs with, a derived `# designated =>`
+  root requirement, an update that already matches, an identifier-only requirement (refused), a re-signed update
+  that still fails, a command that times out, a staged `.app` that links out of its folder (refused on both routes
+  before anything reads it), a Java class file, a framework with a second version and a `./A` Current link,
+  universal binaries whose slices' entitlements agree and differ, library entitlements with and without codesign's
+  option and an unfamiliar codesign failure, an interrupted install that must not hand off, and the messages the
+  sidebar shows.
 
 ### Update notes show the newest patches (`fork:`)
 
