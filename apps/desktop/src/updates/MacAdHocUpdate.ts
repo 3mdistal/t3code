@@ -96,14 +96,21 @@ export function certificateBindingOf(requirement: string): CertificateBinding | 
 }
 
 /**
- * Whether `security find-identity -p codesigning` lists the identity. Without `-v` it lists
- * self-signed identities too, which macOS calls untrusted but codesign still signs with.
+ * Whether `security find-identity -p codesigning` lists the identity, matched on its fingerprint
+ * column only. Without `-v` it lists self-signed identities too, which macOS calls untrusted but
+ * codesign still signs with.
  */
 export function listsSigningIdentity(findIdentityOutput: string, sha1: string): boolean {
   const wanted = sha1.toUpperCase();
-  return (findIdentityOutput.match(/\b[0-9A-Fa-f]{40}\b/g) ?? []).some(
-    (listed) => listed.toUpperCase() === wanted,
+  return [...findIdentityOutput.matchAll(/^\s*\d+\)\s+([0-9A-Fa-f]{40})\b/gm)].some(
+    ([, listed]) => listed?.toUpperCase() === wanted,
   );
+}
+
+/** The designated requirement each re-signed piece of code gets, with its identifier quoted. */
+export function requirementFor(identifier: string, sha1: string): string {
+  const quoted = identifier.replace(/["\\]/g, "\\$&");
+  return `designated => identifier "${quoted}" and certificate leaf = H"${sha1.toUpperCase()}"`;
 }
 
 /** A failure the user sees as it is: it says what happened, and that nothing was changed. */
@@ -151,6 +158,13 @@ export function appBundleOf(executablePath: string): string | null {
 }
 
 /**
+ * The installed app's Info.plist as it was when the update was staged, kept in the staging folder.
+ * The install script swaps only while the installed app still matches it, so it never replaces a
+ * build that another updater, such as Alice's own, put in place meanwhile.
+ */
+export const INSTALLED_INFO_COPY = "installed-Info.plist";
+
+/**
  * Args: pid, installed bundle, staged bundle, staging folder, "1" to reopen, tenths to wait for quit,
  * and a swap command for tests. renamex_np's RENAME_SWAP, through osascript's ObjC bridge, exchanges
  * the bundles in one step, so the installed path is never empty; if it fails, nothing moves.
@@ -179,6 +193,14 @@ while kill -0 "$pid" 2>/dev/null; do
   sleep 0.1
   waited=$((waited + 1))
 done
+if ! cmp -s "$staging/${INSTALLED_INFO_COPY}" "$target/Contents/Info.plist"; then
+  log "$target changed after this update was staged, so another updater may have installed it; leaving it as it is"
+  rm -rf "$staging"
+  if [ "$relaunch" = 1 ]; then
+    open "$target" || log "could not reopen $target"
+  fi
+  exit 1
+fi
 # Not stopping between the swap and the cleanup keeps the old bundle from lingering.
 trap '' HUP INT TERM
 if [ "$(swap "$staged" "$target")" = swapped ]; then
@@ -286,6 +308,10 @@ async function stageUpdate(exec: Exec, bundle: string, update: DownloadedUpdate)
     ),
   );
   try {
+    await NodeFSP.copyFile(
+      NodePath.posix.join(bundle, "Contents", "Info.plist"),
+      NodePath.posix.join(staging, INSTALLED_INFO_COPY),
+    );
     await run(exec, "/usr/bin/ditto", ["-x", "-k", update.file, staging]);
     const apps = (await NodeFSP.readdir(staging)).filter((entry) => entry.endsWith(".app"));
     const [app] = apps;
@@ -577,7 +603,7 @@ async function signWithCertificate(
         "--identifier",
         identifier,
         "--requirements",
-        `=designated => identifier "${identifier}" and certificate leaf = H"${identity}"`,
+        `=${requirementFor(identifier, identity)}`,
         ...(before === null ? [] : ["--entitlements", before.file, "--generate-entitlement-der"]),
         ...(keepLibraryEntitlements ? ["--force-library-entitlements"] : []),
         code.path,
@@ -623,7 +649,7 @@ async function matchInstalledRequirement(
   const identities = await run(exec, "/usr/bin/security", ["find-identity", "-p", "codesigning"]);
   if (!listsSigningIdentity(identities.stdout, binding.sha1)) {
     throw new InstallRefusal({
-      reason: `This app is signed with a certificate (SHA-1 ${binding.sha1}) that isn't in your keychain, so the update can't be signed to match it. Nothing was changed.`,
+      reason: `This app is signed with a certificate (SHA-1 ${binding.sha1}) whose signing identity isn't in your keychain, so the update can't be signed to match it. Nothing was changed.`,
     });
   }
   await signWithCertificate(exec, staged, binding.sha1, signal);
