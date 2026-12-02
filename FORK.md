@@ -393,24 +393,36 @@ which is ignored, or as `t3-thread://v2/<environmentId>/<threadId>`. The desktop
 `t3code://threads/<environmentId>/<threadId>`: from a launch, a second instance or macOS's open-url, focusing the
 window and opening the thread once the renderer is ready. IDs are read raw, as the vault writes them, because some
 thread IDs hold a literal `%3A`. A v1 link has no environment, so the renderer takes the one whose thread list has
-the thread, preferring this machine's. A thread no list has yet waits up to 5 s for the lists to load. If none has it
-then, the app asks each connected machine for the thread by ID, through the thread page's own load, waiting up to 5 s
-for each answer. It opens the thread on a machine that has it (a new thread its list hasn't caught up with, say).
-Otherwise it stays where Alice was and says why, rather than landing on the new-thread screen: the thread is archived
-on a named machine (upstream's thread page doesn't open archived threads), or it may be on the named machines that
-aren't connected or didn't answer, or, when every machine answered without it, "Thread not found". A v2 link opens
-only while its environment is connected, and otherwise shows "Could not open the link". Installed Windows and macOS builds register the scheme:
-Windows at startup with `setAsDefaultProtocolClient`, macOS through the app's `Info.plist` as well. Linux and
-development builds don't, and the phone app doesn't read these links; it does read upstream's `t3code://` form.
+the thread, preferring this machine's. A v2 link needs its environment connected, and otherwise shows "Could not open
+the link".
+
+A thread no list has shows "Looking for the thread…" and waits up to 5 s for the lists to load. If none has it then,
+the app asks each connected machine's server for it by ID (a v2 link asks only its own machine), with the same HTTP
+snapshot request the thread page loads a thread with, so the answer is that server's, never a copy cached in the
+app. A 404 can mean the thread isn't created yet, so, like the thread page, it asks once more 250 ms later; only a
+second 404 or a deleted thread counts as "not there". Each machine gets 5 s in all; one that hasn't answered by then
+counts as unchecked. The first machine that has the thread opens it without waiting for slower ones. Otherwise the
+link stays where Alice was and says why, rather than landing on the new-thread screen: the thread is archived on a
+named machine (upstream's thread page doesn't open archived threads); it may be on the named machines T3 couldn't
+check (not connected, still connecting, or no answer in time); T3 is still loading its list of machines; or, only
+when that list is loaded and every saved machine answered without it, "Thread not found". The list of machines is
+read again just before reporting. A link to a thread the tag filter would keep the thread page from showing (a hidden
+listed thread, or, while any machine hides tags, one off the list without a listed, visible parent; the same rule as
+`ThreadRouteView.tsx`) says "It's hidden by the tag filter" instead of opening. A lookup is dropped, with no message
+and its requests and timers released, when another link arrives, Alice moves to another page, or the app's link
+handler goes away. Installed Windows and macOS builds register the scheme: Windows at startup with
+`setAsDefaultProtocolClient`, macOS through the app's `Info.plist` as well. Linux and development builds don't, and
+the phone app doesn't read these links; it does read upstream's `t3code://` form.
 
 - `packages/shared/src/promptLinks.ts`: `readThreadLink` and `THREAD_LINK_SCHEME`.
 - `apps/desktop/src/app/DesktopClerk.ts`: hands thread links to the renderer and registers the scheme.
-- `apps/web/src/components/desktop/DesktopWebLinkCoordinator.tsx` and `threadLinkTarget.ts`: pick the thread and
-  open it.
+- `apps/web/src/components/desktop/DesktopWebLinkCoordinator.tsx`, `threadLinkTarget.ts` and `threadLinkLookup.ts`:
+  pick the thread, ask the machines for it and open it.
 - `scripts/build-desktop-artifact.ts`: the macOS `t3-thread` URL type.
 - Tests: `packages/shared/src/promptLinks.fork.test.ts`, `apps/desktop/src/app/DesktopClerk.fork.test.ts`,
   `apps/web/src/components/desktop/threadLinkTarget.fork.test.ts` and the thread-link tests in
-  `apps/web/src/components/desktop/DesktopWebLinkCoordinator.browser.test.tsx`.
+  `apps/web/src/components/desktop/DesktopWebLinkCoordinator.browser.test.tsx`, which run the lookup against a
+  stand-in for each machine's server.
 
 ### Thread tags (`fork:`)
 

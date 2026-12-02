@@ -1,6 +1,7 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -10,6 +11,7 @@ import { sourceControlClients } from "@t3tools/client-runtime/source-control-cli
 import { promptLinkAppPath, readThreadLink, type ThreadLink } from "@t3tools/shared/promptLinks";
 import { readPairingAppLink, resolveRemotePairingTarget } from "@t3tools/shared/remote";
 import { useRouter } from "@tanstack/react-router";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult, AtomRegistry } from "effect/reactivity";
@@ -20,6 +22,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { openFileInPreview, openUrlInPreview } from "../../browser/openFileInPreview";
 import { isPreviewAvailableFor } from "../../browser/previewRuntime";
 import { requestConfirmDialog } from "../../confirmDialog";
+import { environmentCatalog } from "../../connection/catalog";
 import { connectPairing } from "../../connection/onboarding";
 import { isLocalEnvironmentDisabled } from "../../localEnvironment";
 import { useComposerDraftStore } from "../../composerDraftStore";
@@ -38,18 +41,27 @@ import {
   usePrimaryEnvironment,
 } from "../../state/environments";
 import { environmentSummaries } from "../../state/presentation";
-import { environmentThreadShells, environmentThreadStateAtom } from "../../state/threads";
+import { environmentThreadShells } from "../../state/threads";
 import { previewEnvironment } from "../../state/preview";
 import { allReachableShellsLiveAtom } from "../../state/shell";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
+  THREAD_LINK_LIST_WAIT_MS,
+  THREAD_LINK_LOOKUP_WAIT_MS,
+  threadLinkLookupAtom,
+} from "./threadLinkLookup";
+import {
+  hiddenByTagFilter,
   type KnownThreads,
+  type TagFilterView,
   type ThreadLookup,
   threadLinkTarget,
+  type UnlistedThreadInput,
   type UnlistedThreadOutcome,
   unlistedThreadOutcome,
+  UNKNOWN_THREAD_LOOKUP,
 } from "./threadLinkTarget";
 
 /** A link handed over by the OS is a plain click: nothing about it asks for the browser. */
@@ -60,51 +72,119 @@ const externalClick = {
   ctrlKey: false,
 };
 
-/** Resolves once every reachable environment has reported its projects or settled offline. */
-const projectsSettled = (): Promise<void> =>
+/**
+ * Resolves once every reachable environment has reported its projects or settled offline, or as
+ * soon as `signal` aborts, which also drops the subscription.
+ */
+const projectsSettled = (signal?: AbortSignal): Promise<void> =>
   Effect.runPromise(
     AtomRegistry.toStream(appAtomRegistry, allReachableShellsLiveAtom).pipe(
       Stream.filter((settled) => settled),
       Stream.runHead,
       Effect.asVoid,
     ),
-  );
+    { signal },
+  ).catch(() => undefined);
 
-/** fork: how long a thread link waits for thread lists that are still loading (see FORK.md). */
-const THREAD_LINK_WAIT_MS = 5_000;
-/** fork: how long a thread link waits for a connected machine to say whether it has the thread. */
-const THREAD_LOOKUP_WAIT = "5 seconds";
+/** Resolves after `ms`, or as soon as `signal` aborts, and clears its timer either way. */
+const sleep = (ms: number, signal: AbortSignal): Promise<void> =>
+  new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", done, { once: true });
+  });
 
 /**
- * fork: asks one connected machine for a thread no list has, through the same detail load the
- * thread page uses, and reads its first settled answer (see FORK.md).
+ * fork: one connected machine's answer for a thread link, from a fresh request to its server
+ * (see threadLinkLookup.ts). No answer within the wait, or a cancelled wait, is "unknown".
  */
-const lookUpThread = (environmentId: EnvironmentId, threadId: ThreadId): Promise<ThreadLookup> =>
+const lookUpThread = (
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  signal: AbortSignal,
+): Promise<ThreadLookup> =>
   Effect.runPromise(
-    AtomRegistry.toStream(
-      appAtomRegistry,
-      environmentThreadStateAtom(environmentId, threadId),
-    ).pipe(
-      Stream.map((result): ThreadLookup | null => {
-        if (!AsyncResult.isSuccess(result)) return null;
-        const { status, data } = result.value;
-        if (status === "deleted") return "missing";
-        // A cached copy can predate an archive or a delete, so only a fresh load answers.
-        if (status === "cached") return null;
-        const thread = Option.getOrNull(data)?.thread;
-        if (thread === undefined) return null;
-        if (thread.deletedAt !== null) return "missing";
-        return thread.archivedAt !== null ? "archived" : "found";
-      }),
-      Stream.filter((lookup): lookup is ThreadLookup => lookup !== null),
+    AtomRegistry.toStream(appAtomRegistry, threadLinkLookupAtom(environmentId, threadId)).pipe(
+      Stream.filter((result) => !AsyncResult.isInitial(result)),
+      Stream.map((result) =>
+        AsyncResult.isSuccess(result) ? result.value : UNKNOWN_THREAD_LOOKUP,
+      ),
       Stream.runHead,
-      Effect.map(Option.getOrElse((): ThreadLookup => "unknown")),
+      Effect.map(Option.getOrElse(() => UNKNOWN_THREAD_LOOKUP)),
       Effect.timeoutOrElse({
-        duration: THREAD_LOOKUP_WAIT,
-        orElse: () => Effect.succeed<ThreadLookup>("unknown"),
+        duration: Duration.millis(THREAD_LINK_LOOKUP_WAIT_MS),
+        orElse: () => Effect.succeed(UNKNOWN_THREAD_LOOKUP),
       }),
     ),
+    { signal },
+  ).catch(() => UNKNOWN_THREAD_LOOKUP);
+
+/**
+ * fork: waits for thread lists that are still loading, up to THREAD_LINK_LIST_WAIT_MS, or until
+ * discovery settles when `untilDiscovery`. Whichever ends first ends the wait, and the other is
+ * released with it, as both are when `signal` aborts.
+ */
+const waitForLists = async (signal: AbortSignal, untilDiscovery: boolean) => {
+  const race = new AbortController();
+  const stop = () => race.abort();
+  signal.addEventListener("abort", stop, { once: true });
+  await Promise.race([
+    sleep(THREAD_LINK_LIST_WAIT_MS, race.signal),
+    ...(untilDiscovery ? [projectsSettled(race.signal)] : []),
+  ]);
+  race.abort();
+  signal.removeEventListener("abort", stop);
+};
+
+type ToastOptions = Parameters<typeof toastManager.add>[0];
+
+/**
+ * fork: a thread link's loading toast, shown at most once. `report` turns it into the link's
+ * result, or adds the result if it never showed; `close` drops it if it's still loading.
+ */
+function lookingToast(title: string) {
+  let id: string | null = null;
+  return {
+    show: () => {
+      if (id === null) id = toastManager.add({ type: "loading", title });
+    },
+    report: (toast: ToastOptions) => {
+      if (id === null) toastManager.add(toast);
+      else toastManager.update(id, toast);
+      id = null;
+    },
+    close: () => {
+      if (id !== null) toastManager.close(id);
+      id = null;
+    },
+  };
+}
+
+/** fork: the saved machines, and whether that list itself has finished loading. */
+const readRoster = () => ({
+  environments: appAtomRegistry.get(environmentSummaries.environmentsAtom),
+  catalogLoaded: AsyncResult.isSuccess(appAtomRegistry.get(environmentCatalog.catalogAtom)),
+});
+
+/** fork: what the thread route's tag-filter check reads (ThreadRouteView.tsx). */
+const readTagFilterView = (): TagFilterView => {
+  const listed = new Set(
+    appAtomRegistry.get(environmentThreadShells.threadRefsAtom).map(threadKey),
   );
+  return {
+    hidingAnywhere: appAtomRegistry.get(environmentThreadShells.anyEnvironmentHidingAtom),
+    hiddenKeys: appAtomRegistry.get(environmentThreadShells.hiddenThreadKeysAtom),
+    isListed: (key) => listed.has(key),
+  };
+};
 
 const readKnownThreads = (): KnownThreads => ({
   threadRefs: appAtomRegistry.get(environmentThreadShells.threadRefsAtom),
@@ -155,6 +235,9 @@ export function DesktopWebLinkCoordinator() {
   const httpBaseUrl = useEnvironmentHttpBaseUrl(primaryEnvironment?.environmentId ?? null);
   const queueRef = useRef(Promise.resolve());
   const pairedUrlsRef = useRef(new Set<string>());
+  // fork: aborts when the link subscription ends (unmount), and the thread link being looked up.
+  const lifetimeRef = useRef<AbortController | null>(null);
+  const pendingThreadLinkRef = useRef<AbortController | null>(null);
   const webLinks = window.desktopBridge?.webLinks;
   // A sync IPC read; the setting only changes across a relaunch.
   const [localEnvironmentDisabled] = useState(isLocalEnvironmentDisabled);
@@ -166,10 +249,10 @@ export function DesktopWebLinkCoordinator() {
       (primaryEnvironment?.connection.phase === "connected" &&
         primaryEnvironment.serverConfig !== null));
 
+  const failureToast = (description: string) =>
+    stackedThreadToast({ type: "error", title: gt`Could not open the link`, description });
   const reportFailure = (url: string, description = url) =>
-    toastManager.add(
-      stackedThreadToast({ type: "error", title: gt`Could not open the link`, description }),
-    );
+    toastManager.add(failureToast(description));
 
   const reportPairingFailure = (error: unknown) =>
     toastManager.add(
@@ -225,98 +308,164 @@ export function DesktopWebLinkCoordinator() {
     return threadRef;
   };
 
-  // fork: a v1 link's thread that no connected list has, asked of each connected machine. The
-  // link opens it where one has it and otherwise says why it stays put (see FORK.md).
-  const findUnlistedThread = async (threadId: ThreadId): Promise<UnlistedThreadOutcome> => {
-    const environments = appAtomRegistry.get(environmentSummaries.environmentsAtom);
-    const connected = environments.filter((entry) => entry.connectionState === "connected");
-    const lookups = await Promise.all(
-      connected.map(async (entry) => ({
-        environmentId: entry.environmentId,
-        label: entry.environmentLabel,
-        lookup: await lookUpThread(entry.environmentId, threadId),
-      })),
-    );
-    return unlistedThreadOutcome({
-      threadId,
-      primaryEnvironmentId: readPrimaryEnvironmentId(),
-      lookups,
-      unconnectedLabels: environments
-        .filter((entry) => entry.connectionState !== "connected")
-        .map((entry) => entry.environmentLabel),
+  // fork: asks the connected machines for a thread no list has (only the link's own machine for a
+  // v2 link). The first machine that has it wins, preferring this one only among answers already
+  // in; otherwise every answer is in, or the wait ran out, before it says why (see FORK.md).
+  // Resolves to `null` if the link was cancelled first.
+  const findUnlistedThread = (
+    threadId: ThreadId,
+    onlyEnvironmentId: EnvironmentId | null,
+    signal: AbortSignal,
+  ): Promise<UnlistedThreadOutcome | null> =>
+    new Promise((resolve) => {
+      const onLink = (entry: { readonly environmentId: EnvironmentId }) =>
+        onlyEnvironmentId === null || entry.environmentId === onlyEnvironmentId;
+      const asked = readRoster().environments.filter(
+        (entry) => entry.connectionState === "connected" && onLink(entry),
+      );
+      const askedIds = new Set(asked.map((entry) => entry.environmentId));
+      const lookups: Array<UnlistedThreadInput["lookups"][number]> = [];
+      // Ending the lookup releases every request still out.
+      const lookupScope = new AbortController();
+      let settled = false;
+      const finish = (outcome: UnlistedThreadOutcome | null) => {
+        if (settled) return;
+        settled = true;
+        lookupScope.abort();
+        signal.removeEventListener("abort", cancel);
+        resolve(outcome);
+      };
+      const cancel = () => finish(null);
+      // The roster is read again here: a machine can connect, or the list load, while others answer.
+      const outcome = () => {
+        const roster = readRoster();
+        return unlistedThreadOutcome({
+          threadId,
+          primaryEnvironmentId: readPrimaryEnvironmentId(),
+          lookups,
+          uncheckedLabels: roster.environments
+            .filter((entry) => onLink(entry) && !askedIds.has(entry.environmentId))
+            .map((entry) => entry.environmentLabel),
+          catalogLoaded: roster.catalogLoaded,
+        });
+      };
+      if (signal.aborted) return cancel();
+      signal.addEventListener("abort", cancel, { once: true });
+      if (asked.length === 0) return finish(outcome());
+      for (const entry of asked) {
+        void lookUpThread(entry.environmentId, threadId, lookupScope.signal).then((lookup) => {
+          if (settled) return;
+          lookups.push({
+            environmentId: entry.environmentId,
+            label: entry.environmentLabel,
+            lookup,
+          });
+          if (lookup.kind === "found" || lookups.length === asked.length) finish(outcome());
+        });
+      }
     });
-  };
 
-  const reportUnlistedThread = (outcome: Exclude<UnlistedThreadOutcome, { kind: "open" }>) => {
+  const unlistedThreadToast = (outcome: Exclude<UnlistedThreadOutcome, { kind: "open" }>) => {
     const title = gt("Could not open the thread");
     if (outcome.kind === "archived") {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title,
-          description: gt(
-            "It's archived on {machine}. Unarchive it in Settings › Archive to open it.",
-            {
-              machine: outcome.label,
-            },
-          ),
-        }),
-      );
-      return;
+      return stackedThreadToast({
+        type: "error",
+        title,
+        description: gt(
+          "It's archived on {machine}. Unarchive it in Settings › Archive to open it.",
+          { machine: outcome.label },
+        ),
+      });
     }
     if (outcome.kind === "unreachable") {
       const machines = new Intl.ListFormat(locale, { type: "disjunction" }).format(outcome.labels);
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title,
-          description:
-            outcome.labels.length === 1
-              ? gt(
-                  "No connected machine has it. It may be on {machines}, which isn't answering right now.",
-                  { machines },
-                )
-              : gt(
-                  "No connected machine has it. It may be on {machines}, which aren't answering right now.",
-                  { machines },
-                ),
-        }),
-      );
-      return;
-    }
-    toastManager.add(
-      stackedThreadToast({
+      return stackedThreadToast({
         type: "error",
-        title: gt("Thread not found"),
-        description: gt("No connected machine has this thread. It may have been deleted."),
-      }),
-    );
+        title,
+        description:
+          outcome.labels.length > 0
+            ? gt("The thread may be on {machines}. T3 couldn't check there.", { machines })
+            : gt("T3 is still loading its machines. Try the link again in a moment."),
+      });
+    }
+    return stackedThreadToast({
+      type: "error",
+      title: gt("Thread not found"),
+      description: gt("No connected machine has this thread. It may have been deleted."),
+    });
   };
 
   // fork: at launch the thread lists may still be loading, so a thread none lists waits for them
-  // once, then asks the connected machines for it (see FORK.md).
-  const openThreadLink = async (url: string, link: ThreadLink) => {
-    let target = threadLinkTarget(link, readKnownThreads());
-    if (target === null) {
-      const waited = new Promise((resolve) => setTimeout(resolve, THREAD_LINK_WAIT_MS));
-      await (localEnvironmentDisabled ? waited : Promise.race([projectsSettled(), waited]));
-      target = threadLinkTarget(link, readKnownThreads());
-    }
-    if (target === null && link.environmentId !== null) {
-      reportFailure(url, gt("No connected environment has this thread."));
-      return;
-    }
-    if (target === null) {
-      const outcome = await findUnlistedThread(link.threadId as ThreadId);
-      if (outcome.kind !== "open") {
-        reportUnlistedThread(outcome);
+  // once, then asks the machines for it, showing "Looking for the thread…" meanwhile. Nothing is
+  // opened or reported once `signal` aborts (see FORK.md).
+  const openThreadLink = async (
+    link: ThreadLink,
+    signal: AbortSignal,
+    beforeNavigate: () => void,
+  ) => {
+    const threadId = link.threadId as ThreadId;
+    const linkEnvironmentId = link.environmentId as EnvironmentId | null;
+    const looking = lookingToast(gt`Looking for the thread…`);
+    const report = looking.report;
+    const follow = async () => {
+      let target = threadLinkTarget(link, readKnownThreads());
+      if (target === null) {
+        looking.show();
+        await waitForLists(signal, !localEnvironmentDisabled);
+        if (signal.aborted) return;
+        target = threadLinkTarget(link, readKnownThreads());
+      }
+      if (target === null && linkEnvironmentId !== null) {
+        report(failureToast(gt("No connected environment has this thread.")));
         return;
       }
-      target = outcome.threadRef;
-    }
-    await router.navigate({
-      to: "/$environmentId/$threadId",
-      params: buildThreadRouteParams(target),
+      let parentKey: string | null = null;
+      if (target === null || !readTagFilterView().isListed(threadKey(target))) {
+        looking.show();
+        const outcome = await findUnlistedThread(threadId, linkEnvironmentId, signal);
+        if (outcome === null || signal.aborted) return;
+        if (outcome.kind !== "open") {
+          report(unlistedThreadToast(outcome));
+          return;
+        }
+        target = outcome.threadRef;
+        parentKey = outcome.visibilityParentKey;
+      }
+      // The thread route would send a thread the tag filter hides back home, so say so instead.
+      if (hiddenByTagFilter(target, parentKey, readTagFilterView())) {
+        report(
+          stackedThreadToast({
+            type: "error",
+            title: gt`Could not open the thread`,
+            description: gt`It's hidden by the tag filter.`,
+          }),
+        );
+        return;
+      }
+      beforeNavigate();
+      await router.navigate({
+        to: "/$environmentId/$threadId",
+        params: buildThreadRouteParams(target),
+      });
+    };
+    // A link that ends any other way, opened or cancelled, takes its loading toast with it.
+    await follow().finally(looking.close);
+  };
+
+  // fork: a thread link is cancelled by the next link, by moving to another page, or by the
+  // coordinator going away, so a slow lookup never acts late or holds the links behind it.
+  const runThreadLink = async (link: ThreadLink) => {
+    const lifetime = lifetimeRef.current;
+    if (lifetime === null || lifetime.signal.aborted) return;
+    const pending = new AbortController();
+    pendingThreadLinkRef.current = pending;
+    const signal = AbortSignal.any([pending.signal, lifetime.signal]);
+    const stopWatchingRoute = router.subscribe("onBeforeNavigate", (event) => {
+      if (event.pathChanged) pending.abort();
+    });
+    await openThreadLink(link, signal, stopWatchingRoute).finally(() => {
+      stopWatchingRoute();
+      if (pendingThreadLinkRef.current === pending) pendingThreadLinkRef.current = null;
     });
   };
 
@@ -360,7 +509,7 @@ export function DesktopWebLinkCoordinator() {
     // fork: the vault's `t3-thread://` links open their thread (see FORK.md).
     const threadLink = readThreadLink(url);
     if (threadLink !== null) {
-      await openThreadLink(url, threadLink);
+      await runThreadLink(threadLink);
       return;
     }
     const pairingUrl = readPairingAppLink(url);
@@ -396,6 +545,9 @@ export function DesktopWebLinkCoordinator() {
   });
 
   const receiveLink = useEffectEvent((url: string) => {
+    // fork: a new link means the user has moved on from a thread link still being looked up.
+    pendingThreadLinkRef.current?.abort();
+    const lifetime = lifetimeRef.current?.signal;
     // A connected server publishes its config before its project snapshot, so a source control
     // link delivered at launch would miss its project and fall through to the browser. Hold
     // those links until discovery settles; an ordinary link never waits for it.
@@ -403,9 +555,10 @@ export function DesktopWebLinkCoordinator() {
       openPullRequestsInApp &&
       (sourceControlClients.parseChangeRequestUrl(url) !== null ||
         sourceControlClients.parseCommitUrl(url) !== null)
-        ? projectsSettled()
+        ? projectsSettled(lifetime)
         : Promise.resolve();
     void hold.then(() => {
+      if (lifetime?.aborted) return;
       queueRef.current = queueRef.current.then(() => openLink(url)).catch(() => undefined);
     });
   });
@@ -414,12 +567,16 @@ export function DesktopWebLinkCoordinator() {
   useEffect(() => {
     if (!ready || webLinks === undefined) return;
     let subscribed = true;
+    const lifetime = new AbortController();
+    lifetimeRef.current = lifetime;
     const unsubscribe = webLinks.onOpen(receiveLink);
     queueMicrotask(() => {
       if (subscribed) void webLinks.setReady(true).catch(() => undefined);
     });
     return () => {
       subscribed = false;
+      lifetime.abort();
+      if (lifetimeRef.current === lifetime) lifetimeRef.current = null;
       void webLinks.setReady(false).catch(() => undefined);
       unsubscribe();
     };
