@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off
+// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalTimers:off
 // fork: installs a desktop update on macOS the way Alice does, from the sidebar's download and
 // restart, and checks the app in Applications is replaced and reopens (see FORK.md). It serves
 // the newer build's feed locally and drives the update through the app's own desktop bridge.
@@ -17,7 +17,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeUtil from "node:util";
-import { _electron, type ElectronApplication, type Page } from "playwright-core";
+import { chromium, type Browser, type Page } from "playwright-core";
 
 const STEP_TIMEOUT_MS = 180_000;
 const INSTALL_TIMEOUT_MS = 180_000;
@@ -141,6 +141,36 @@ const bridgeCall = (page: Page, method: string, arg?: string) =>
     [method, arg] as const,
   );
 
+// Packaged builds turn off Electron's Node inspector fuse, so Playwright's `_electron.launch`
+// (which attaches through `--inspect`) never connects. Chromium's DevTools port still works.
+const waitForDevToolsEndpoint = (child: NodeChildProcess.ChildProcess) =>
+  new Promise<string>((resolve, reject) => {
+    let output = "";
+    let found = false;
+    const onData = (chunk: Buffer) => {
+      process.stderr.write(chunk);
+      if (found) return;
+      output += chunk.toString();
+      const match = /DevTools listening on (ws:\/\/\S+)/.exec(output);
+      if (match?.[1]) {
+        found = true;
+        clearTimeout(timer);
+        child.off("exit", onExit);
+        resolve(match[1]);
+      }
+    };
+    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      clearTimeout(timer);
+      reject(new Error(`The app exited (code ${code}, signal ${signal}) before DevTools opened.`));
+    };
+    const timer = setTimeout(() => {
+      child.off("exit", onExit);
+      reject(new Error(`DevTools did not open within ${STEP_TIMEOUT_MS}ms.`));
+    }, STEP_TIMEOUT_MS);
+    child.stderr?.on("data", onData);
+    child.once("exit", onExit);
+  });
+
 /** Resolves true if the app exits within `ms`, false otherwise. */
 const exitsWithin = (exited: Promise<void>, ms: number) =>
   Promise.race([exited.then(() => true), NodeTimersPromises.setTimeout(ms, false, { ref: false })]);
@@ -155,14 +185,14 @@ const executable = NodePath.join(
 const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-mac-update-"));
 const { server, port } = await serveFeed(NodePath.resolve(feedDir));
 let step = "launching the installed app";
-let app: ElectronApplication | undefined;
-// Playwright drops the process handle once the app exits, and this app quits to install.
-let appProcess: NodeChildProcess.ChildProcess | undefined;
+let child: NodeChildProcess.ChildProcess | undefined;
+let browser: Browser | undefined;
+let page: Page | undefined;
 try {
   console.log(`Installed ${installedVersion}; offering ${expectedVersion} on port ${port}.`);
   forgetSafeStorageKeys();
-  app = await _electron.launch({
-    executablePath: executable,
+  child = NodeChildProcess.spawn(executable, ["--remote-debugging-port=0"], {
+    stdio: ["ignore", "inherit", "pipe"],
     env: {
       ...process.env,
       T3CODE_HOME: NodePath.join(home, "t3"),
@@ -170,12 +200,15 @@ try {
       T3CODE_DESKTOP_MOCK_UPDATES: "true",
       T3CODE_DESKTOP_MOCK_UPDATE_SERVER_PORT: String(port),
     },
-    timeout: STEP_TIMEOUT_MS,
   });
-  appProcess = app.process();
-  const exited = new Promise<void>((resolve) => appProcess!.once("exit", () => resolve()));
+  const launched = child;
+  const exited = new Promise<void>((resolve) => launched.once("exit", () => resolve()));
+  const endpoint = await waitForDevToolsEndpoint(launched);
+  browser = await chromium.connectOverCDP(endpoint, { timeout: STEP_TIMEOUT_MS });
   step = "waiting for the first window";
-  const page = await app.firstWindow({ timeout: STEP_TIMEOUT_MS });
+  const context = browser.contexts()[0];
+  if (!context) throw new Error("The app exposed no browser context over DevTools.");
+  page = context.pages()[0] ?? (await context.waitForEvent("page", { timeout: STEP_TIMEOUT_MS }));
   await page.waitForFunction(() => "desktopBridge" in globalThis, undefined, {
     timeout: STEP_TIMEOUT_MS,
   });
@@ -263,16 +296,19 @@ try {
   console.error(`Mac update check failed while ${step}.`);
   console.error(error instanceof Error ? error.message : error);
   NodeFS.mkdirSync(artifactsDir, { recursive: true });
-  const window = app?.windows()[0];
-  await window
+  await page
     ?.screenshot({ path: NodePath.join(artifactsDir, "window.png"), timeout: 10_000 })
     .catch(() => {});
   process.exitCode = 1;
 } finally {
-  if (app) {
-    const closed = app.close().catch(() => {});
-    await Promise.race([closed, NodeTimersPromises.setTimeout(10_000, undefined, { ref: false })]);
-    appProcess?.kill("SIGKILL");
+  await browser?.close().catch(() => {});
+  if (child && child.exitCode === null && child.signalCode === null) {
+    // Let the app quit cleanly, but a hung app never does; kill it so the job does not wait.
+    const running = child;
+    const quit = new Promise((resolve) => running.once("exit", resolve));
+    running.kill("SIGTERM");
+    await Promise.race([quit, NodeTimersPromises.setTimeout(10_000, undefined, { ref: false })]);
+    running.kill("SIGKILL");
   }
   // The reopened build is not Playwright's to close, and one held by a dialog ignores SIGTERM.
   for (const signal of ["-TERM", "-KILL"]) {
