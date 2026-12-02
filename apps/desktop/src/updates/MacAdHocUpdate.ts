@@ -255,6 +255,14 @@ async function run(exec: Exec, command: string, args: ReadonlyArray<string>) {
   return result;
 }
 
+/**
+ * Removes what an install staged, keeping the error that stopped it. Electron's fs reads the
+ * update's app.asar as a folder and can't delete it, so rm does, which sees the file it is.
+ */
+async function removeStaging(staging: string): Promise<void> {
+  await execFile("/bin/rm", ["-rf", "--", staging]).catch(() => undefined);
+}
+
 async function installedSigning(exec: Exec, bundle: string): Promise<InstalledSigning> {
   // codesign writes its details to stderr, and exits 1 for code that isn't signed at all.
   const result = await exec("/usr/bin/codesign", ["-dv", bundle]);
@@ -339,7 +347,7 @@ async function stageUpdate(exec: Exec, bundle: string, update: DownloadedUpdate)
     await run(exec, "/usr/bin/xattr", ["-drs", QUARANTINE, staged]);
     return { staging, staged };
   } catch (error) {
-    await NodeFSP.rm(staging, { recursive: true, force: true });
+    await removeStaging(staging);
     throw error;
   }
 }
@@ -503,6 +511,9 @@ async function codeToSign(exec: Exec, app: string): Promise<ReadonlyArray<Code>>
       }
     }
     for (const entry of await NodeFSP.readdir(dir, { withFileTypes: true })) {
+      // An .asar archive is never code, and Electron's fs shows one as a folder of its contents,
+      // whose files aren't on disk. Native modules sit beside it in app.asar.unpacked.
+      if (entry.name.endsWith(".asar")) continue;
       const path = NodePath.posix.join(dir, entry.name);
       if (entry.isDirectory()) await walk(path);
       else if (entry.isFile() && !mainExecutables.has(path) && (await readMachO(path)) !== null) {
@@ -748,7 +759,7 @@ export async function prepareUpdate(options: {
     }
     return prepared;
   } catch (error) {
-    await NodeFSP.rm(prepared.staging, { recursive: true, force: true });
+    await removeStaging(prepared.staging);
     throw error;
   }
 }
@@ -873,7 +884,7 @@ export const installWithoutSquirrel = Effect.fn("MacAdHocUpdate.installWithoutSq
             signal.throwIfAborted();
           }
         } catch (error) {
-          await NodeFSP.rm(staging, { recursive: true, force: true });
+          await removeStaging(staging);
           throw error;
         }
         options.quit();

@@ -546,6 +546,34 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       });
     });
 
+    it("signs native modules beside app.asar but never walks into the archive", async () => {
+      await withInstalledApp(async (bundle) => {
+        const resources = "Contents/Resources";
+        const mac = fakeMac({
+          installedDetails: CERTIFICATE_DETAILS,
+          unpack: (app) => {
+            // Electron's fs shows app.asar as a folder of its contents, which aren't on disk.
+            NodeFS.unlinkSync(NodePath.join(app, resources, "app.asar"));
+            write(NodePath.join(app, resources, "app.asar/native.node"), thinMachO(MH_DYLIB));
+            write(
+              NodePath.join(app, resources, "app.asar.unpacked/native.node"),
+              thinMachO(MH_DYLIB),
+            );
+          },
+        });
+        const prepared = await prepareUpdate({ bundle, update: UPDATE, exec: mac.exec });
+        const app = prepared?.staged ?? "";
+        expect(mac.signed.map(({ code }) => NodePath.relative(app, code) || ".")).toEqual([
+          "Contents/Frameworks/Electron Framework.framework/Versions/A/Helpers/chrome_crashpad_handler",
+          "Contents/Frameworks/Electron Framework.framework/Versions/A/Libraries/libffmpeg.dylib",
+          `${resources}/app.asar.unpacked/native.node`,
+          "Contents/Frameworks/Electron Framework.framework",
+          "Contents/Frameworks/T3 Code (Beta) Helper.app",
+          ".",
+        ]);
+      });
+    });
+
     it("re-signs against a requirement codesign derives, bound to the certificate root", async () => {
       await withInstalledApp(async (bundle) => {
         const mac = fakeMac({
