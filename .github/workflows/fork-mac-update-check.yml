@@ -89,9 +89,15 @@ jobs:
           retention-days: 1
 
   update:
-    name: Update on macOS
+    name: Update on ${{ matrix.os }}
     needs: bundle
-    runs-on: macos-26
+    # Two macOS versions. GitHub often has no macos-26 runner to give, so a 15 runner still
+    # shows how the update behaves while 26 waits for a rerun.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
       APP: /Applications/T3 Code (Beta).app
@@ -294,6 +300,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: mac-update-check
+          name: mac-update-check-${{ matrix.os }}
           path: ${{ runner.temp }}/check
           if-no-files-found: ignore
