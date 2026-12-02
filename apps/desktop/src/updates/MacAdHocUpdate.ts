@@ -130,8 +130,8 @@ const isInstallRefusal = Schema.is(InstallRefusal);
 /**
  * What to tell the user when Squirrel.Mac refuses an update for its signature, which otherwise
  * reaches them as "install operation reported an error". Only a failed code requirement means the
- * update is signed differently; "did not pass validation" alone can also mean a damaged signature
- * or resource seal. Null for any other error.
+ * update is signed differently; Squirrel's "Code signature at URL … did not pass validation" alone
+ * can also mean a damaged signature or resource seal. Null for any other error.
  */
 export function squirrelRefusalMessage(cause: unknown): string | null {
   const message =
@@ -141,7 +141,7 @@ export function squirrelRefusalMessage(cause: unknown): string | null {
   if (/failed to satisfy specified code requirement/.test(message)) {
     return "macOS refused the update because it isn't signed the way this app is. Nothing was changed.";
   }
-  if (/did not pass validation/.test(message)) {
+  if (/Code signature at URL .+? did not pass validation/.test(message)) {
     return "macOS refused the update because its code signature didn't pass validation. Nothing was changed.";
   }
   return null;
@@ -334,8 +334,9 @@ async function stageUpdate(exec: Exec, bundle: string, update: DownloadedUpdate)
     await run(exec, "/usr/bin/codesign", ["--verify", "--deep", "--strict", staged]);
     // The app downloaded the zip itself, so nothing should carry a quarantine flag. One that stays
     // would make Gatekeeper refuse the new app once the old one is gone. `xattr -dr` skips files
-    // without the flag and fails on any other error.
-    await run(exec, "/usr/bin/xattr", ["-dr", QUARANTINE, staged]);
+    // without the flag and fails on any other error; `-s` acts on each link itself, never on what
+    // it points to, since a strict signature check still allows links into /Library and /System.
+    await run(exec, "/usr/bin/xattr", ["-drs", QUARANTINE, staged]);
     return { staging, staged };
   } catch (error) {
     await NodeFSP.rm(staging, { recursive: true, force: true });
@@ -427,17 +428,29 @@ async function machOAt(path: string): Promise<MachO | null> {
 }
 
 /**
+ * The version folder a framework's `Versions/Current` link names, read the way the file system
+ * does (`./A` and `A/` are `A`). Undefined when there's no link, null for one that leaves
+ * `Versions`.
+ */
+async function currentVersionOf(framework: string): Promise<string | null | undefined> {
+  const link = await NodeFSP.readlink(NodePath.posix.join(framework, "Versions", "Current")).catch(
+    () => undefined,
+  );
+  if (link === undefined) return undefined;
+  const version = NodePath.posix.normalize(link).replace(/\/+$/, "");
+  return version === "." || version.startsWith("..") || version.includes("/") ? null : version;
+}
+
+/**
  * The executable a bundle signs as part of itself: `Contents/MacOS/<CFBundleExecutable>`, or a
  * framework's `Versions/<current>/<name>`. Null for a bundle without one.
  */
 async function mainExecutableOf(exec: Exec, bundle: string): Promise<string | null> {
   if (NodePath.posix.extname(bundle) === ".framework") {
     const name = NodePath.posix.basename(bundle, ".framework");
-    const current = await NodeFSP.readlink(
-      NodePath.posix.join(bundle, "Versions", "Current"),
-    ).catch(() => null);
-    if (current === null) return NodePath.posix.join(bundle, name);
-    if (current.includes("/") || current === "..") return null;
+    const current = await currentVersionOf(bundle);
+    if (current === undefined) return NodePath.posix.join(bundle, name);
+    if (current === null) return null;
     return NodePath.posix.join(bundle, "Versions", current, name);
   }
   const result = await exec("/usr/bin/plutil", plutilExtract(bundle, "CFBundleExecutable"));
@@ -455,10 +468,24 @@ interface Code {
 }
 
 /**
+ * A framework version other than its current one (`X.framework/Versions/B`), which codesign signs
+ * as a folder of its own: its executable, or null for any other folder.
+ */
+async function otherVersionExecutable(dir: string): Promise<string | null> {
+  const versions = NodePath.posix.dirname(dir);
+  const framework = NodePath.posix.dirname(versions);
+  if (NodePath.posix.basename(versions) !== "Versions") return null;
+  if (NodePath.posix.extname(framework) !== ".framework") return null;
+  if (NodePath.posix.basename(dir) === (await currentVersionOf(framework))) return null;
+  const executable = NodePath.posix.join(dir, NodePath.posix.basename(framework, ".framework"));
+  return (await machOAt(executable)) === null ? null : executable;
+}
+
+/**
  * Every signing object in the app, each once, in signing order: deepest first, and files before
  * bundles at the same depth, so each bundle is sealed after the code inside it. A bundle's main
  * executable is signed through the bundle, not on its own. Symlinks are skipped; codesign follows
- * a framework's `Versions/Current` itself.
+ * a framework's `Versions/Current` itself, and signs each other version through its folder.
  */
 async function codeToSign(exec: Exec, app: string): Promise<ReadonlyArray<Code>> {
   const found: Array<Code> = [];
@@ -468,6 +495,12 @@ async function codeToSign(exec: Exec, app: string): Promise<ReadonlyArray<Code>>
       const executable = await mainExecutableOf(exec, dir);
       if (executable !== null) mainExecutables.add(executable);
       found.push({ path: dir, isBundle: true, executable });
+    } else {
+      const executable = await otherVersionExecutable(dir);
+      if (executable !== null) {
+        mainExecutables.add(executable);
+        found.push({ path: dir, isBundle: true, executable });
+      }
     }
     for (const entry of await NodeFSP.readdir(dir, { withFileTypes: true })) {
       const path = NodePath.posix.join(dir, entry.name);
@@ -542,10 +575,35 @@ async function entitlementsOf(
   return first;
 }
 
-/** Whether this macOS's codesign takes `--force-library-entitlements` (macOS 15 and later). */
-async function supportsForceLibraryEntitlements(exec: Exec): Promise<boolean> {
-  const result = await exec("/usr/bin/codesign", ["--force-library-entitlements"]);
-  return !`${result.stdout}${result.stderr}`.includes("unrecognized option");
+const FORCE_LIBRARY_ENTITLEMENTS = "--force-library-entitlements";
+
+/**
+ * Signs one piece of code, a library with entitlements with `--force-library-entitlements` until
+ * codesign calls the option unrecognized; any other failure fails. Returns whether codesign takes
+ * the option, once a signing run has shown it.
+ */
+async function signCode(
+  exec: Exec,
+  args: ReadonlyArray<string>,
+  code: string,
+  libraryEntitlements: boolean,
+  forceLibrary: boolean | undefined,
+): Promise<boolean | undefined> {
+  if (!libraryEntitlements || forceLibrary === false) {
+    await run(exec, "/usr/bin/codesign", [...args, code]);
+    return forceLibrary;
+  }
+  const withOption = [...args, FORCE_LIBRARY_ENTITLEMENTS, code];
+  const result = await exec("/usr/bin/codesign", withOption);
+  if (result.code === 0) return true;
+  if (
+    forceLibrary === undefined &&
+    /unrecognized option\W+--force-library-entitlements\b/.test(`${result.stdout}${result.stderr}`)
+  ) {
+    await run(exec, "/usr/bin/codesign", [...args, code]);
+    return false;
+  }
+  throw commandFailed("/usr/bin/codesign", withOption, result);
 }
 
 /**
@@ -589,25 +647,25 @@ async function signWithCertificate(
         );
       const before = await readEntitlements("");
       // From macOS 15, codesign leaves a library's entitlements out unless told to keep them.
-      const keepLibraryEntitlements =
-        before !== null &&
-        machO?.isLibrary === true &&
-        (forceLibrary ??= await supportsForceLibraryEntitlements(exec));
-      await run(exec, "/usr/bin/codesign", [
-        "--force",
-        "--sign",
-        identity,
-        "--timestamp=none",
-        "--options",
-        `0x${options.toString(16)}`,
-        "--identifier",
-        identifier,
-        "--requirements",
-        `=${requirementFor(identifier, identity)}`,
-        ...(before === null ? [] : ["--entitlements", before.file, "--generate-entitlement-der"]),
-        ...(keepLibraryEntitlements ? ["--force-library-entitlements"] : []),
+      forceLibrary = await signCode(
+        exec,
+        [
+          "--force",
+          "--sign",
+          identity,
+          "--timestamp=none",
+          "--options",
+          `0x${options.toString(16)}`,
+          "--identifier",
+          identifier,
+          "--requirements",
+          `=${requirementFor(identifier, identity)}`,
+          ...(before === null ? [] : ["--entitlements", before.file, "--generate-entitlement-der"]),
+        ],
         code.path,
-      ]);
+        before !== null && machO?.isLibrary === true,
+        forceLibrary,
+      );
       const after = await readEntitlements(".after");
       if ((after?.xml ?? "") !== (before?.xml ?? "")) {
         throw new Error(`Signing changed the entitlements of ${code.path}.`);
@@ -798,9 +856,9 @@ export const installWithoutSquirrel = Effect.fn("MacAdHocUpdate.installWithoutSq
         if (prepared === null) return false;
         const { staging, staged } = prepared;
         try {
+          await NodeFSP.mkdir(options.logDir, { recursive: true });
           // Checked again right before the handoff: an interrupted install never quits the app.
           signal.throwIfAborted();
-          await NodeFSP.mkdir(options.logDir, { recursive: true });
           const script = await (options.startInstallScript ?? startInstallScript)({
             pid: options.pid,
             target: bundle,

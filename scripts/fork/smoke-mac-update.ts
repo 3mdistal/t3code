@@ -4,9 +4,12 @@
 // the newer build's feed locally and drives the update through the app's own desktop bridge.
 //
 //   node scripts/fork/smoke-mac-update.ts --app "/Applications/T3 Code (Beta).app" \
-//     --feed release-b --expect-version 0.1.6-alice.902 [--expect-unchanged] [--artifacts-dir d]
+//     --feed release-b --expect-version 0.1.6-alice.902 [--expect-unchanged] \
+//     [--expect-requirement '<code requirement>'] [--artifacts-dir d]
 //
 // --expect-unchanged is the control: a build without the fork's installer must stay as it was.
+// --expect-requirement: the new build must meet this code requirement, as one the app re-signed
+// with the installed app's certificate does.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
@@ -29,6 +32,7 @@ const { values } = NodeUtil.parseArgs({
     feed: { type: "string" },
     "expect-version": { type: "string" },
     "expect-unchanged": { type: "boolean", default: false },
+    "expect-requirement": { type: "string" },
     "artifacts-dir": { type: "string" },
   },
 });
@@ -41,6 +45,7 @@ if (!appPath || !feedDir || !expectedVersion) {
   );
 }
 const expectUnchanged = values["expect-unchanged"] === true;
+const expectedRequirement = values["expect-requirement"];
 const artifactsDir = NodePath.resolve(values["artifacts-dir"] ?? "mac-update-check");
 
 interface UpdateState {
@@ -239,7 +244,13 @@ try {
     if (!installLog.includes("swapped the new app into place")) {
       throw new Error("The install log doesn't say the bundles were swapped.");
     }
-    NodeChildProcess.execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", appPath]);
+    NodeChildProcess.execFileSync("/usr/bin/codesign", [
+      "--verify",
+      "--deep",
+      "--strict",
+      ...(expectedRequirement === undefined ? [] : [`-R=${expectedRequirement}`]),
+      appPath,
+    ]);
     const leftovers = NodeFS.readdirSync(NodePath.dirname(appPath)).filter((entry) =>
       entry.startsWith(`.${NodePath.basename(appPath)}.update-`),
     );

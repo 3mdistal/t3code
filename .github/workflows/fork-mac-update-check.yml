@@ -4,7 +4,10 @@ name: Fork Mac update check
 # newer one through the app's own update button (see FORK.md). The fork's Mac
 # builds have no Developer ID, so Squirrel.Mac refuses them and the app swaps its
 # bundle itself. First the last release without that fix tries the same update
-# and must stay as it was, which shows the check can tell the two apart.
+# and must stay as it was, which shows the check can tell the two apart. Then a
+# build signed with a throwaway self-signed certificate, as Alice's own Mac
+# updater signs hers, updates the same way: the app re-signs the update with that
+# certificate, so the new build must still meet the old one's requirement.
 
 on:
   pull_request:
@@ -140,6 +143,7 @@ jobs:
 
       # One bundle, packaged as two versions: the installed one and its update.
       - name: Package both versions
+        id: package
         shell: bash
         run: |
           set -euo pipefail
@@ -182,6 +186,109 @@ jobs:
           codesign -dv "$APP" 2>&1 | grep -E '^(Signature|TeamIdentifier)='
           node scripts/fork/smoke-mac-update.ts --app "$APP" --feed "$RUNNER_TEMP/release-new" \
             --expect-version "$NEW_VERSION" --artifacts-dir "$RUNNER_TEMP/check/update"
+
+      # Staging clears quarantine with `xattr -drs`, which must act on a link inside the app
+      # itself, never on the file or folder it points to.
+      - name: Clearing quarantine leaves link targets alone
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/xattr-check"
+          mkdir -p "$dir/App.app/Contents" "$dir/outside/folder"
+          inside="$dir/App.app/Contents/inside"
+          touch "$inside" "$dir/outside/file" "$dir/outside/folder/nested"
+          for file in "$inside" "$dir/outside/file" "$dir/outside/folder/nested"; do
+            xattr -w com.apple.quarantine "0081;00000000;check;" "$file"
+          done
+          ln -s "$dir/outside/file" "$dir/App.app/Contents/file-link"
+          ln -s "$dir/outside/folder" "$dir/App.app/Contents/folder-link"
+          xattr -drs com.apple.quarantine "$dir/App.app"
+          if xattr -p com.apple.quarantine "$inside" >/dev/null 2>&1; then
+            echo "xattr -drs left the flag on a file inside the app"
+            exit 1
+          fi
+          xattr -p com.apple.quarantine "$dir/outside/file" >/dev/null
+          xattr -p com.apple.quarantine "$dir/outside/folder/nested" >/dev/null
+          echo "xattr -drs cleared the app and left both link targets alone."
+          # For the record, what the old `-dr` did with the same links.
+          xattr -dr com.apple.quarantine "$dir/App.app" || true
+          for file in "$dir/outside/file" "$dir/outside/folder/nested"; do
+            if xattr -p com.apple.quarantine "$file" >/dev/null 2>&1; then
+              echo "xattr -dr left $file alone"
+            else
+              echo "xattr -dr cleared $file through a link"
+            fi
+          done
+
+      # The route Alice's Mac takes: an app her own updater re-signed with a self-signed
+      # certificate. A throwaway keychain holds that certificate for this run only.
+      - name: Make a throwaway signing certificate
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/certificate"
+          mkdir -p "$dir"
+          cat > "$dir/certificate.cnf" <<'EOF'
+          [req]
+          distinguished_name = dn
+          x509_extensions = ext
+          prompt = no
+          [dn]
+          CN = T3 Update Check
+          [ext]
+          basicConstraints = critical,CA:false
+          keyUsage = critical,digitalSignature
+          extendedKeyUsage = critical,codeSigning
+          EOF
+          # macOS's own LibreSSL writes a .p12 that `security import` reads.
+          /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 2 -config "$dir/certificate.cnf" \
+            -keyout "$dir/key.pem" -out "$dir/certificate.pem"
+          /usr/bin/openssl pkcs12 -export -inkey "$dir/key.pem" -in "$dir/certificate.pem" \
+            -out "$dir/certificate.p12" -passout pass:update-check
+          keychain="$dir/update-check.keychain-db"
+          security create-keychain -p update-check "$keychain"
+          security set-keychain-settings "$keychain"
+          security unlock-keychain -p update-check "$keychain"
+          security import "$dir/certificate.p12" -k "$keychain" -P update-check -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k update-check "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          sha1=$(/usr/bin/openssl x509 -in "$dir/certificate.pem" -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')
+          security find-identity -p codesigning
+          echo "CERT_SHA1=$sha1" >> "$GITHUB_ENV"
+          echo "CERT_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+
+      - name: Update a certificate-signed build through the app
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mount="$RUNNER_TEMP/dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$(ls "$RUNNER_TEMP"/release-old/*.dmg)"
+          rm -rf "$APP"
+          ditto "$mount/$(basename "$APP")" "$APP"
+          hdiutil detach "$mount" -force
+          # As Alice's own Mac updater leaves it: every piece signed with the certificate, keeping its
+          # identifier, entitlements and flags, and the app bound to the certificate's leaf.
+          id=$(plutil -extract CFBundleIdentifier raw -o - "$APP/Contents/Info.plist")
+          requirement="identifier \"$id\" and certificate leaf = H\"$CERT_SHA1\""
+          codesign --force --deep --sign "$CERT_SHA1" --timestamp=none \
+            --preserve-metadata=identifier,entitlements,flags,runtime "$APP"
+          codesign --force --sign "$CERT_SHA1" --timestamp=none \
+            --preserve-metadata=identifier,entitlements,flags,runtime \
+            --requirements "=designated => $requirement" "$APP"
+          codesign --verify --deep --strict -R="$requirement" "$APP"
+          codesign -dv "$APP" 2>&1 | grep -E '^(Authority|TeamIdentifier)='
+          node scripts/fork/smoke-mac-update.ts --app "$APP" --feed "$RUNNER_TEMP/release-new" \
+            --expect-version "$NEW_VERSION" --expect-requirement "$requirement" \
+            --artifacts-dir "$RUNNER_TEMP/check/certificate"
+
+      - name: Remove the throwaway keychain
+        if: always()
+        shell: bash
+        run: |
+          if [ -n "${CERT_KEYCHAIN:-}" ]; then security delete-keychain "$CERT_KEYCHAIN" || true; fi
 
       - name: Upload check output
         if: always()
