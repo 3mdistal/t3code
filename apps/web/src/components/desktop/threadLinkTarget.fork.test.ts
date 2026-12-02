@@ -1,8 +1,16 @@
+import { threadKey } from "@t3tools/client-runtime/state/entities";
+import type { ThreadSnapshotLoadResult } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
 
 import {
+  confirmThreadLookup,
+  hiddenByTagFilter,
   type KnownThreads,
+  type TagFilterView,
   type ThreadLookup,
   threadLinkTarget,
   type UnlistedThreadInput,
@@ -21,6 +29,8 @@ const known = (overrides: Partial<KnownThreads> = {}): KnownThreads => ({
   connectedEnvironmentIds: [here, remote],
   ...overrides,
 });
+const key = (environmentId: string, threadId: string) =>
+  threadKey(ref(environmentId as EnvironmentId, threadId));
 const link = (threadId: string, environmentId: string | null = null) => ({
   environmentId,
   threadId,
@@ -47,69 +57,235 @@ describe("threadLinkTarget", () => {
   });
 });
 
+const found: ThreadLookup = { kind: "found", visibilityParentKey: null };
+const missing: ThreadLookup = { kind: "missing" };
+const archived: ThreadLookup = { kind: "archived" };
+const unknown: ThreadLookup = { kind: "unknown" };
+
 describe("unlistedThreadOutcome", () => {
   const threadId = "fe526ea4" as ThreadId;
   const input = (
     lookups: ReadonlyArray<readonly [EnvironmentId, string, ThreadLookup]>,
-    unconnectedLabels: ReadonlyArray<string> = [],
+    uncheckedLabels: ReadonlyArray<string> = [],
+    catalogLoaded = true,
   ): UnlistedThreadInput => ({
     threadId,
     primaryEnvironmentId: here,
     lookups: lookups.map(([environmentId, label, lookup]) => ({ environmentId, label, lookup })),
-    unconnectedLabels,
+    uncheckedLabels,
+    catalogLoaded,
   });
 
   it("opens the thread on the machine that has it, preferring this one", () => {
     expect(
       unlistedThreadOutcome(
         input([
-          [here, "teenylilmac", "missing"],
-          [remote, "vps", "found"],
+          [here, "teenylilmac", missing],
+          [remote, "vps", { kind: "found", visibilityParentKey: key("env-remote", "parent") }],
         ]),
       ),
-    ).toEqual({ kind: "open", threadRef: ref(remote, threadId) });
+    ).toEqual({
+      kind: "open",
+      threadRef: ref(remote, threadId),
+      visibilityParentKey: key("env-remote", "parent"),
+    });
     expect(
       unlistedThreadOutcome(
         input([
-          [remote, "vps", "found"],
-          [here, "teenylilmac", "found"],
+          [remote, "vps", found],
+          [here, "teenylilmac", found],
         ]),
       ),
-    ).toEqual({ kind: "open", threadRef: ref(here, threadId) });
+    ).toEqual({ kind: "open", threadRef: ref(here, threadId), visibilityParentKey: null });
   });
 
-  it("names the machines that aren't answering when no connected one has the thread", () => {
-    expect(
-      unlistedThreadOutcome(input([[here, "teenylilmac", "missing"]], ["teenylilpc"])),
-    ).toEqual({ kind: "unreachable", labels: ["teenylilpc"] });
+  it("names the machines T3 couldn't check when no connected one has the thread", () => {
+    expect(unlistedThreadOutcome(input([[here, "teenylilmac", missing]], ["teenylilpc"]))).toEqual({
+      kind: "unreachable",
+      labels: ["teenylilpc"],
+      catalogLoading: false,
+    });
     expect(
       unlistedThreadOutcome(
         input(
           [
-            [here, "teenylilmac", "missing"],
-            [remote, "vps", "unknown"],
+            [here, "teenylilmac", missing],
+            [remote, "vps", unknown],
           ],
           ["teenylilpc"],
         ),
       ),
-    ).toEqual({ kind: "unreachable", labels: ["teenylilpc", "vps"] });
+    ).toEqual({ kind: "unreachable", labels: ["teenylilpc", "vps"], catalogLoading: false });
   });
 
-  it("says the thread wasn't found when every machine answered without it", () => {
+  it("says the thread wasn't found only when every saved machine answered without it", () => {
     expect(
       unlistedThreadOutcome(
         input([
-          [here, "teenylilmac", "missing"],
-          [remote, "vps", "missing"],
+          [here, "teenylilmac", missing],
+          [remote, "vps", missing],
         ]),
       ),
     ).toEqual({ kind: "not-found" });
     expect(unlistedThreadOutcome(input([]))).toEqual({ kind: "not-found" });
   });
 
+  it("never says not found while the list of saved machines is still loading", () => {
+    expect(unlistedThreadOutcome(input([], [], false))).toEqual({
+      kind: "unreachable",
+      labels: [],
+      catalogLoading: true,
+    });
+    expect(unlistedThreadOutcome(input([[here, "teenylilmac", missing]], [], false))).toEqual({
+      kind: "unreachable",
+      labels: [],
+      catalogLoading: true,
+    });
+  });
+
   it("says where an archived thread is, even while another machine isn't answering", () => {
+    expect(unlistedThreadOutcome(input([[here, "teenylilmac", archived]], ["teenylilpc"]))).toEqual(
+      { kind: "archived", label: "teenylilmac" },
+    );
+  });
+});
+
+describe("confirmThreadLookup", () => {
+  const present = (thread: Record<string, unknown>): ThreadSnapshotLoadResult =>
+    ({
+      _tag: "present",
+      snapshot: {
+        snapshotSequence: 1,
+        projection: {
+          thread: {
+            archivedAt: null,
+            deletedAt: null,
+            delegatedFrom: undefined,
+            lineage: { parentThreadId: null },
+            ...thread,
+          },
+        },
+      },
+    }) as never;
+  const loads = (...results: ThreadSnapshotLoadResult[]) => {
+    let calls = 0;
+    const load = Effect.sync(() => results[Math.min(calls++, results.length - 1)]!);
+    return { load, calls: () => calls };
+  };
+  /** Runs a lookup past the thread page's 250 ms retry after a 404. */
+  const run = Effect.fn(function* (load: Effect.Effect<ThreadSnapshotLoadResult>) {
+    const fiber = yield* Effect.forkChild(confirmThreadLookup(here, load));
+    yield* TestClock.adjust("250 millis");
+    return yield* Fiber.join(fiber);
+  });
+
+  it.effect("asks again after a 404 and opens a thread that exists by then", () =>
+    Effect.gen(function* () {
+      const server = loads({ _tag: "missing" }, present({}));
+      expect(yield* run(server.load)).toEqual(found);
+      expect(server.calls()).toBe(2);
+    }),
+  );
+
+  it.effect("calls a thread missing only when the second ask still 404s", () =>
+    Effect.gen(function* () {
+      const server = loads({ _tag: "missing" }, { _tag: "missing" });
+      expect(yield* run(server.load)).toEqual(missing);
+      expect(server.calls()).toBe(2);
+    }),
+  );
+
+  it.effect("waits out the retry delay before asking again", () =>
+    Effect.gen(function* () {
+      const server = loads({ _tag: "missing" }, present({}));
+      const fiber = yield* Effect.forkChild(confirmThreadLookup(here, server.load));
+      yield* TestClock.adjust("249 millis");
+      expect(server.calls()).toBe(1);
+      yield* TestClock.adjust("1 millis");
+      expect(yield* Fiber.join(fiber)).toEqual(found);
+    }),
+  );
+
+  it.effect("reads archived and deleted threads from the server's answer, asking once", () =>
+    Effect.gen(function* () {
+      const archivedServer = loads(present({ archivedAt: "2026-12-01T00:00:00Z" }));
+      expect(yield* run(archivedServer.load)).toEqual(archived);
+      expect(archivedServer.calls()).toBe(1);
+      expect(yield* run(loads(present({ deletedAt: "2026-12-01T00:00:00Z" })).load)).toEqual(
+        missing,
+      );
+    }),
+  );
+
+  it.effect("treats a server that couldn't answer as unknown", () =>
+    Effect.gen(function* () {
+      expect(yield* run(loads({ _tag: "unavailable" }).load)).toEqual(unknown);
+    }),
+  );
+
+  it.effect("names the parent a delegated or child thread takes its visibility from", () =>
+    Effect.gen(function* () {
+      const server = loads(
+        present({ delegatedFrom: { environmentId: "env-other", threadId: "parent" } }),
+      );
+      expect(yield* run(server.load)).toEqual({
+        kind: "found",
+        visibilityParentKey: key("env-other", "parent"),
+      });
+    }),
+  );
+});
+
+describe("hiddenByTagFilter", () => {
+  const target = ref(here, "child");
+  const view = ({
+    listed = [],
+    ...overrides
+  }: Partial<TagFilterView> & { listed?: string[] } = {}): TagFilterView => ({
+    hidingAnywhere: false,
+    hiddenKeys: new Set(),
+    isListed: (threadKey) => listed.includes(threadKey),
+    ...overrides,
+  });
+
+  it("hides a listed thread the filter hides, and nothing while no machine hides tags", () => {
     expect(
-      unlistedThreadOutcome(input([[here, "teenylilmac", "archived"]], ["teenylilpc"])),
-    ).toEqual({ kind: "archived", label: "teenylilmac" });
+      hiddenByTagFilter(
+        target,
+        null,
+        view({
+          listed: [key("env-here", "child")],
+          hiddenKeys: new Set([key("env-here", "child")]),
+        }),
+      ),
+    ).toBe(true);
+    expect(hiddenByTagFilter(target, null, view({ listed: [key("env-here", "child")] }))).toBe(
+      false,
+    );
+    expect(hiddenByTagFilter(target, null, view())).toBe(false);
+  });
+
+  it("while hiding, opens an off-list thread only under a listed, visible parent", () => {
+    const hiding = { hidingAnywhere: true } as const;
+    expect(hiddenByTagFilter(target, null, view(hiding))).toBe(true);
+    expect(hiddenByTagFilter(target, key("env-here", "parent"), view(hiding))).toBe(true);
+    expect(
+      hiddenByTagFilter(
+        target,
+        key("env-here", "parent"),
+        view({ ...hiding, listed: [key("env-here", "parent")] }),
+      ),
+    ).toBe(false);
+    expect(
+      hiddenByTagFilter(
+        target,
+        key("env-here", "parent"),
+        view({
+          ...hiding,
+          listed: [key("env-here", "parent")],
+          hiddenKeys: new Set([key("env-here", "parent")]),
+        }),
+      ),
+    ).toBe(true);
   });
 });
