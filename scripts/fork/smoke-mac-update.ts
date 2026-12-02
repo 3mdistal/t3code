@@ -175,6 +175,106 @@ const waitForDevToolsEndpoint = (child: NodeChildProcess.ChildProcess) =>
 const exitsWithin = (exited: Promise<void>, ms: number) =>
   Promise.race([exited.then(() => true), NodeTimersPromises.setTimeout(ms, false, { ref: false })]);
 
+const REPORT_LINES = 200;
+const lastLines = (text: string) => text.trim().split("\n").slice(-REPORT_LINES).join("\n");
+
+/** Prints a command's output (its last lines), never letting the command fail the check. */
+function report(title: string, command: string, args: ReadonlyArray<string>, timeout = 60_000) {
+  const result = NodeChildProcess.spawnSync(command, [...args], {
+    encoding: "utf8",
+    timeout,
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
+  const ended = result.error?.message ?? `exit ${result.status ?? result.signal}`;
+  console.log(`\n--- ${title} (${ended})\n${lastLines(output)}`);
+  return output;
+}
+
+/** What macOS logs about refusing or killing an app: AMFI, Gatekeeper, and the app by name. */
+const LAUNCH_LOG_PREDICATE = [
+  'eventMessage CONTAINS[c] "T3 Code"',
+  'process == "amfid"',
+  'process == "syspolicyd"',
+  '(process == "kernel" AND (eventMessage CONTAINS[c] "AMFI" OR eventMessage CONTAINS[c] "code signature"))',
+].join(" OR ");
+
+/** Starts the app directly for a while, and says how it ended and what it printed. */
+async function startDirectly(env: NodeJS.ProcessEnv): Promise<void> {
+  let output = "";
+  const started = NodeChildProcess.spawn(executable, [], {
+    stdio: ["ignore", "pipe", "pipe"],
+    env,
+  });
+  started.stdout.on("data", (chunk: Buffer) => (output += chunk.toString()));
+  started.stderr.on("data", (chunk: Buffer) => (output += chunk.toString()));
+  const ended = new Promise<string>((resolve) => {
+    started.once("error", (error) => resolve(`could not start: ${error.message}`));
+    started.once("exit", (code, signal) => resolve(`exited (code ${code}, signal ${signal})`));
+  });
+  const outcome = await Promise.race([
+    ended,
+    NodeTimersPromises.setTimeout(REOPENED_WAIT_MS, "kept running", { ref: false }),
+  ]);
+  if (outcome === "kept running") started.kill("SIGKILL");
+  console.log(`\n--- started directly: ${outcome}\n${lastLines(output)}`);
+}
+
+/** Stops every copy of the app running from Applications; one held by a dialog ignores SIGTERM. */
+async function stopReopened(): Promise<void> {
+  for (const signal of ["-TERM", "-KILL"]) {
+    const pids = runningFrom(appPath!).map((line) => line.trim().split(/\s+/)[0]!);
+    if (pids.length === 0) break;
+    NodeChildProcess.spawnSync("/bin/kill", [signal, ...pids]);
+    await NodeTimersPromises.setTimeout(5_000, undefined, { ref: false });
+  }
+}
+
+/**
+ * Records why the new build isn't running: its signature, Gatekeeper's verdict, whether opening it
+ * again or starting it directly works, what macOS logged, and any crash report. Opening it again
+ * tells a launch that came too soon after the swap from a build macOS won't run.
+ */
+async function diagnoseReopen(env: NodeJS.ProcessEnv): Promise<void> {
+  const dir = NodePath.join(artifactsDir, "reopen");
+  NodeFS.mkdirSync(dir, { recursive: true });
+  report("signature", "/usr/bin/codesign", ["-dvvv", "--entitlements", "-", "--xml", appPath!]);
+  report("strict check", "/usr/bin/codesign", [
+    "--verify",
+    "--deep",
+    "--strict",
+    "--verbose=4",
+    appPath!,
+  ]);
+  report("Gatekeeper", "/usr/sbin/spctl", ["--assess", "--type", "execute", "-vvv", appPath!]);
+  report("quarantined files", "/usr/bin/find", [appPath!, "-xattrname", "com.apple.quarantine"]);
+  report("open again", "/usr/bin/open", [appPath!]);
+  await NodeTimersPromises.setTimeout(REOPENED_WAIT_MS);
+  console.log(
+    `\nRunning from Applications after opening again:\n${runningFrom(appPath!).join("\n")}`,
+  );
+  await stopReopened();
+  await startDirectly(env);
+  const systemLog = report(
+    "system log",
+    "/usr/bin/log",
+    ["show", "--last", "10m", "--style", "compact", "--predicate", LAUNCH_LOG_PREDICATE],
+    180_000,
+  );
+  NodeFS.writeFileSync(NodePath.join(dir, "system.log"), systemLog);
+  for (const folder of [
+    NodePath.join(NodeOS.homedir(), "Library", "Logs", "DiagnosticReports"),
+    "/Library/Logs/DiagnosticReports",
+  ]) {
+    if (!NodeFS.existsSync(folder)) continue;
+    for (const name of NodeFS.readdirSync(folder).filter((entry) => /t3 code/i.test(entry))) {
+      NodeFS.copyFileSync(NodePath.join(folder, name), NodePath.join(dir, name));
+      const text = NodeFS.readFileSync(NodePath.join(folder, name), "utf8");
+      console.log(`\n--- crash report ${name}\n${text.split("\n").slice(0, 80).join("\n")}`);
+    }
+  }
+}
+
 const installedVersion = plistValue(appPath, "CFBundleShortVersionString");
 const executable = NodePath.join(
   appPath,
@@ -184,22 +284,32 @@ const executable = NodePath.join(
 );
 const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-mac-update-"));
 const { server, port } = await serveFeed(NodePath.resolve(feedDir));
+const appEnv: NodeJS.ProcessEnv = {
+  ...process.env,
+  T3CODE_HOME: NodePath.join(home, "t3"),
+  T3CODE_TELEMETRY_ENABLED: "false",
+  T3CODE_DESKTOP_MOCK_UPDATES: "true",
+  T3CODE_DESKTOP_MOCK_UPDATE_SERVER_PORT: String(port),
+};
+const WAITING_FOR_NEW_BUILD = "waiting for the new build in Applications";
+const WATCHING_REOPENED = "watching the reopened build keep running";
 let step = "launching the installed app";
 let child: NodeChildProcess.ChildProcess | undefined;
 let browser: Browser | undefined;
 let page: Page | undefined;
 try {
   console.log(`Installed ${installedVersion}; offering ${expectedVersion} on port ${port}.`);
+  report("installed signature", "/usr/bin/codesign", [
+    "-dvvv",
+    "--entitlements",
+    "-",
+    "--xml",
+    appPath,
+  ]);
   forgetSafeStorageKeys();
   child = NodeChildProcess.spawn(executable, ["--remote-debugging-port=0"], {
     stdio: ["ignore", "inherit", "pipe"],
-    env: {
-      ...process.env,
-      T3CODE_HOME: NodePath.join(home, "t3"),
-      T3CODE_TELEMETRY_ENABLED: "false",
-      T3CODE_DESKTOP_MOCK_UPDATES: "true",
-      T3CODE_DESKTOP_MOCK_UPDATE_SERVER_PORT: String(port),
-    },
+    env: appEnv,
   });
   const launched = child;
   const exited = new Promise<void>((resolve) => launched.once("exit", () => resolve()));
@@ -249,7 +359,7 @@ try {
     if (!(await exitsWithin(exited, INSTALL_TIMEOUT_MS))) {
       throw new Error("The app never quit to install the update.");
     }
-    step = "waiting for the new build in Applications";
+    step = WAITING_FOR_NEW_BUILD;
     let version = installedVersion;
     let processes: string[] = [];
     for (let waited = 0; waited < INSTALL_TIMEOUT_MS; waited += POLL_MS) {
@@ -263,7 +373,7 @@ try {
       throw new Error(`Applications still holds ${version}, not ${expectedVersion}.`);
     }
     if (processes.length === 0) throw new Error("The new build never reopened.");
-    step = "watching the reopened build keep running";
+    step = WATCHING_REOPENED;
     const reopened = processes.map((line) => line.trim().split(/\s+/)[0]);
     await NodeTimersPromises.setTimeout(REOPENED_WAIT_MS);
     const survivors = runningFrom(appPath).map((line) => line.trim().split(/\s+/)[0]);
@@ -299,6 +409,11 @@ try {
   await page
     ?.screenshot({ path: NodePath.join(artifactsDir, "window.png"), timeout: 10_000 })
     .catch(() => {});
+  if (step === WAITING_FOR_NEW_BUILD || step === WATCHING_REOPENED) {
+    await diagnoseReopen(appEnv).catch((diagnosis: unknown) =>
+      console.error(`Diagnosing the reopen failed: ${String(diagnosis)}`),
+    );
+  }
   process.exitCode = 1;
 } finally {
   await browser?.close().catch(() => {});
@@ -310,13 +425,8 @@ try {
     await Promise.race([quit, NodeTimersPromises.setTimeout(10_000, undefined, { ref: false })]);
     running.kill("SIGKILL");
   }
-  // The reopened build is not Playwright's to close, and one held by a dialog ignores SIGTERM.
-  for (const signal of ["-TERM", "-KILL"]) {
-    const pids = runningFrom(appPath).map((line) => line.trim().split(/\s+/)[0]!);
-    if (pids.length === 0) break;
-    NodeChildProcess.spawnSync("/bin/kill", [signal, ...pids]);
-    await NodeTimersPromises.setTimeout(5_000, undefined, { ref: false });
-  }
+  // The reopened build is not Playwright's to close.
+  await stopReopened();
   server.close();
   NodeFS.mkdirSync(artifactsDir, { recursive: true });
   const logs = NodePath.join(home, "t3", "userdata", "logs");
