@@ -144,6 +144,8 @@ describe("fork ad hoc Mac update", () => {
       "macOS refused the update because its code signature didn't pass validation. Nothing was changed.",
     );
     expect(squirrelRefusalMessage(new Error("network down"))).toBeNull();
+    // Only Squirrel's own signature diagnostic counts.
+    expect(squirrelRefusalMessage(new Error("The feed did not pass validation"))).toBeNull();
   });
 
   it("shows the Mac install's own reason in the install error", () => {
@@ -256,7 +258,8 @@ interface FakeMacOptions {
   readonly outerIdentifier?: string;
   /** The staged app arrives already signed with the installed app's certificate. */
   readonly preSigned?: boolean;
-  readonly forceLibraryEntitlements?: boolean;
+  /** Whether codesign takes `--force-library-entitlements`, or fails some other way with it. */
+  readonly forceLibraryEntitlements?: boolean | "fails";
   /** Changes what ditto unpacks, after the usual app is in place. */
   readonly unpack?: (app: string, staging: string, fake: FakeMac) => void;
   /** Answers a command in place of the fake, when it returns a promise. */
@@ -350,15 +353,17 @@ function fakeMac(options: FakeMacOptions): FakeMac {
       const slice = arch === undefined ? undefined : entitlements.get(`${code}|${arch}`);
       return ok(slice ?? entitlements.get(code) ?? "");
     }
-    if (args.length === 1 && args[0] === "--force-library-entitlements") {
-      return {
-        code: 2,
-        stdout: "",
-        stderr:
-          options.forceLibraryEntitlements === false
-            ? "codesign: unrecognized option `--force-library-entitlements'\nUsage: codesign …"
-            : "Usage: codesign …",
-      };
+    if (args[0] === "--force" && args.includes("--force-library-entitlements")) {
+      if (options.forceLibraryEntitlements === false) {
+        return {
+          code: 2,
+          stdout: "",
+          stderr: "codesign: unrecognized option `--force-library-entitlements'\nUsage: codesign …",
+        };
+      }
+      if (options.forceLibraryEntitlements === "fails") {
+        return { code: 1, stdout: "", stderr: `${code}: errSecInternalComponent` };
+      }
     }
     if (args[0] === "--force") {
       const file = args[args.indexOf("--entitlements") + 1];
@@ -507,6 +512,37 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         // It checks the installed requirement before and after signing.
         expect(requirementChecks(mac)).toHaveLength(2);
         expect(requirementChecks(mac)[0]).toContain(`-R=${LEAF_REQUIREMENT}`);
+        // Clearing quarantine acts on links themselves, never on what they point to.
+        expect(mac.calls.filter(([command]) => command === "/usr/bin/xattr")).toEqual([
+          ["/usr/bin/xattr", "-drs", "com.apple.quarantine", app],
+        ]);
+      });
+    });
+
+    it("signs each version of a framework once, whatever form its Current link takes", async () => {
+      await withInstalledApp(async (bundle) => {
+        const framework = "Contents/Frameworks/Electron Framework.framework";
+        const mac = fakeMac({
+          installedDetails: CERTIFICATE_DETAILS,
+          unpack: (app) => {
+            NodeFS.unlinkSync(NodePath.join(app, framework, "Versions/Current"));
+            NodeFS.symlinkSync("./A", NodePath.join(app, framework, "Versions/Current"));
+            write(
+              NodePath.join(app, framework, "Versions/B/Electron Framework"),
+              thinMachO(MH_DYLIB),
+            );
+          },
+        });
+        const prepared = await prepareUpdate({ bundle, update: UPDATE, exec: mac.exec });
+        const app = prepared?.staged ?? "";
+        expect(mac.signed.map(({ code }) => NodePath.relative(app, code) || ".")).toEqual([
+          `${framework}/Versions/A/Helpers/chrome_crashpad_handler`,
+          `${framework}/Versions/A/Libraries/libffmpeg.dylib`,
+          `${framework}/Versions/B`,
+          framework,
+          "Contents/Frameworks/T3 Code (Beta) Helper.app",
+          ".",
+        ]);
       });
     });
 
@@ -661,6 +697,24 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           expect(mac.signed.at(-1)?.args).not.toContain("--force-library-entitlements");
         });
       }
+    });
+
+    it("doesn't take an unfamiliar codesign failure for a missing option", async () => {
+      await withInstalledApp(async (bundle, root) => {
+        const mac = fakeMac({
+          installedDetails: CERTIFICATE_DETAILS,
+          forceLibraryEntitlements: "fails",
+          unpack: (app, _staging, fake) =>
+            fake.entitlements.set(
+              `${app}/Contents/Frameworks/Electron Framework.framework/Versions/A/Libraries/libffmpeg.dylib`,
+              OTHER_ENTITLEMENTS,
+            ),
+        });
+        const failure = await prepareFailure(bundle, mac);
+        expect(String(failure)).toContain("errSecInternalComponent");
+        expect(mac.signed.some(({ code }) => code.endsWith("libffmpeg.dylib"))).toBe(false);
+        expect(NodeFS.readdirSync(root)).toEqual(["T3 Code (Beta).app"]);
+      });
     });
 
     it("refuses a staged app that links out of its folder, on every route", async () => {
