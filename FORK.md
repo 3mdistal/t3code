@@ -380,10 +380,13 @@ which is ignored, or as `t3-thread://v2/<environmentId>/<threadId>`. The desktop
 `t3code://threads/<environmentId>/<threadId>`: from a launch, a second instance or macOS's open-url, focusing the
 window and opening the thread once the renderer is ready. IDs are read raw, as the vault writes them, because some
 thread IDs hold a literal `%3A`. A v1 link has no environment, so the renderer takes the one whose thread list has
-the thread, preferring this machine's. A thread no list has yet (an archived one, say) waits up to 5 s for the lists
-to load, then falls back to this machine's environment, or the only connected one; the thread page shows it there
-or, like a deleted thread's page, goes to the new-thread screen. A v2 link opens only while its environment is
-connected, and otherwise shows "Could not open the link". Installed Windows and macOS builds register the scheme:
+the thread, preferring this machine's. A thread no list has yet waits up to 5 s for the lists to load. If none has it
+then, the app asks each connected machine for the thread by ID, through the thread page's own load, waiting up to 5 s
+for each answer. It opens the thread on a machine that has it (a new thread its list hasn't caught up with, say).
+Otherwise it stays where Alice was and says why, rather than landing on the new-thread screen: the thread is archived
+on a named machine (upstream's thread page doesn't open archived threads), or it may be on the named machines that
+aren't connected or didn't answer, or, when every machine answered without it, "Thread not found". A v2 link opens
+only while its environment is connected, and otherwise shows "Could not open the link". Installed Windows and macOS builds register the scheme:
 Windows at startup with `setAsDefaultProtocolClient`, macOS through the app's `Info.plist` as well. Linux and
 development builds don't, and the phone app doesn't read these links; it does read upstream's `t3code://` form.
 
@@ -392,8 +395,9 @@ development builds don't, and the phone app doesn't read these links; it does re
 - `apps/web/src/components/desktop/DesktopWebLinkCoordinator.tsx` and `threadLinkTarget.ts`: pick the thread and
   open it.
 - `scripts/build-desktop-artifact.ts`: the macOS `t3-thread` URL type.
-- Tests: `packages/shared/src/promptLinks.fork.test.ts`, `apps/desktop/src/app/DesktopClerk.fork.test.ts` and
-  `apps/web/src/components/desktop/threadLinkTarget.fork.test.ts`.
+- Tests: `packages/shared/src/promptLinks.fork.test.ts`, `apps/desktop/src/app/DesktopClerk.fork.test.ts`,
+  `apps/web/src/components/desktop/threadLinkTarget.fork.test.ts` and the thread-link tests in
+  `apps/web/src/components/desktop/DesktopWebLinkCoordinator.browser.test.tsx`.
 
 ### Thread tags (`fork:`)
 
