@@ -707,7 +707,8 @@ Drop this patch when the fork's Mac builds are signed with a Developer ID.
   the updater, a GitHub macOS runner packages one bundle as two versions, installs the older one in
   `/Applications`, and updates it to the newer one through the app's own update calls, from a local feed. The new
   build must be in place, signed, swapped in one step, and still running 15 seconds after it reopens, with no
-  staging folder left. First the last release without this patch tries the same update and must stay as it was.
+  staging folder left. When it doesn't reopen, the check records why: its signature, Gatekeeper's verdict, whether
+  opening it again or starting it directly works, what macOS logged and any crash report. First the last release without this patch tries the same update and must stay as it was.
   Then the older build, signed with a throwaway self-signed certificate in a throwaway keychain the way Alice's own
   Mac updater signs hers, updates the same way, so the app re-signs the update with real codesign; the new build
   must also meet the older one's requirement. A step on its own checks that `xattr -drs` clears a folder without
