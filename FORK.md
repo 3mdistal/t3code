@@ -642,8 +642,9 @@ an error". Unless the installed app has a Developer ID (a team ID), the app now 
    certificate, as teenylilconfig's `mac-sign.py` does: each signing object once, deepest first, where a bundle's
    own executable is signed through its bundle, a framework version other than `Versions/Current` (however that
    link is written, `A` or `./A`) through its own folder, and a Java class file (which shares the universal-binary
-   magic) isn't taken for code. Each keeps its identifier, entitlements and flags, gains the hardened runtime, and
-   gets a designated requirement bound to the certificate, with the identifier quoted so a quote or backslash in it
+   magic) isn't taken for code. The walk skips `.asar` archives, which Electron's `fs` shows as folders of files
+   that aren't on disk; native modules sit beside them in `app.asar.unpacked` and are signed there. Each keeps its
+   identifier, entitlements and flags, gains the hardened runtime, and gets a designated requirement bound to the certificate, with the identifier quoted so a quote or backslash in it
    can't change the requirement. A universal binary's entitlements are read per architecture, and slices that differ
    are refused rather than merged. A library that has entitlements is signed with `--force-library-entitlements`,
    which macOS 15 needs to keep them; only codesign calling it an unrecognized option drops the flag, and any other
@@ -667,7 +668,9 @@ an error". Unless the installed app has a Developer ID (a team ID), the app now 
    nothing quits, and upstream's recovery reports the failed install. The sidebar shows the reason when the fork
    knows it (a missing certificate, a requirement the update can't meet), and otherwise says the update couldn't be
    prepared and that the desktop log has the details. If the install is interrupted before the handoff, it removes
-   the staged app and neither starts the script nor quits; a script that already started is stopped. When
+   the staged app and neither starts the script nor quits; a script that already started is stopped. Staged copies
+   are removed with `rm -rf`, since Electron's `fs` can't delete `app.asar`, and a failed removal never replaces the
+   error that stopped the install. When
    Squirrel.Mac refuses an update because it "failed to satisfy specified code requirement", the sidebar says the
    update isn't signed the way the app is; any other "Code signature at URL … did not pass validation" from
    Squirrel.Mac, such as a damaged resource seal, is reported as a signature that didn't pass validation. Both replace
@@ -708,7 +711,8 @@ Drop this patch when the fork's Mac builds are signed with a Developer ID.
   counted), an identifier with a quote and a backslash in the requirement it signs with, a derived `# designated =>`
   root requirement, an update that already matches, an identifier-only requirement (refused), a re-signed update
   that still fails, a command that times out, a staged `.app` that links out of its folder (refused on both routes
-  before anything reads it), a Java class file, a framework with a second version and a `./A` Current link,
+  before anything reads it), a Java class file, an `app.asar` shown as a folder next to a native module in
+  `app.asar.unpacked`, a framework with a second version and a `./A` Current link,
   universal binaries whose slices' entitlements agree and differ, library entitlements with and without codesign's
   option and an unfamiliar codesign failure, an interrupted install that must not hand off, and the messages the
   sidebar shows.
