@@ -1,12 +1,23 @@
+import { useAtomValue } from "@effect/atom-react";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import {
+  type AnyRouter,
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  Outlet,
+  RouterProvider,
+} from "@tanstack/react-router";
 import type * as EffectType from "effect/Effect";
-import { AsyncResult, type Atom } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
+import { type ReactNode, useEffect } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { act, render, stubGlobal } from "../../../test/render";
+import { act, render, type RenderOptions, stubGlobal } from "../../../test/render";
 
 const state = vi.hoisted(() => ({
   projects: [] as EnvironmentProject[],
@@ -26,7 +37,7 @@ const state = vi.hoisted(() => ({
     connectionState: string;
   }>,
   threadRefs: [] as Array<{ environmentId: string; threadId: string }>,
-  catalogLoaded: true,
+  catalogReady: true,
   hidingAnywhere: false,
   hiddenKeys: new Set<string>() as ReadonlySet<string>,
   // What each machine's server answers, in turn, when asked for `environmentId/threadId`; the last
@@ -34,14 +45,17 @@ const state = vi.hoisted(() => ({
   snapshots: new Map<string, Array<ServerAnswer>>(),
   loads: [] as string[],
   interrupted: [] as string[],
-  routeListeners: new Set<(event: { pathChanged: boolean }) => void>(),
+  routeListeners: new Set<() => void>(),
   deliver: undefined as ((url: string) => void) | undefined,
+  // fork: a real TanStack router for the thread-link launch cases; the others use the stand-in.
+  router: undefined as AnyRouter | undefined,
 }));
 
 type ServerAnswer =
   | "hang"
   | "missing"
   | "unavailable"
+  | { after: Promise<void>; answer: ServerAnswer }
   | {
       archivedAt?: string | null;
       delegatedFrom?: { environmentId: string; threadId: string };
@@ -52,15 +66,19 @@ type ServerAnswer =
 vi.mock(import("@tanstack/react-router"), async (original) => ({
   ...(await original()),
   useNavigate: (() => state.navigate) as never,
-  useRouter: (() => ({
-    navigate: state.navigate,
-    subscribe: () => () => undefined,
-    state: { matches: [{ params: state.routeParams }] },
-    subscribe: (_event: string, listener: (event: { pathChanged: boolean }) => void) => {
-      state.routeListeners.add(listener);
-      return () => state.routeListeners.delete(listener);
-    },
-  })) as never,
+  useRouter: (() =>
+    state.router ?? {
+      navigate: state.navigate,
+      subscribe: () => () => undefined,
+      state: { matches: [{ params: state.routeParams }] },
+      history: {
+        location: { pathname: "/" },
+        subscribe: (listener: () => void) => {
+          state.routeListeners.add(listener);
+          return () => state.routeListeners.delete(listener);
+        },
+      },
+    }) as never,
 }));
 vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
@@ -133,8 +151,9 @@ vi.mock(import("../../connection/catalog"), async (original) => {
     ...actual,
     environmentCatalog: {
       ...actual.environmentCatalog,
+      // The real catalog starts as a Success that isn't ready (connections.ts).
       catalogAtom: Atom.make(() =>
-        state.catalogLoaded ? AsyncResult.success({}) : AsyncResult.initial(true),
+        AsyncResult.success({ isReady: state.catalogReady, entries: new Map() }),
       ),
     } as never,
   };
@@ -166,6 +185,12 @@ vi.mock(import("./threadLinkLookup"), async (original) => {
       );
     }
     if (next === "missing" || next === "unavailable") return Effect.succeed({ _tag: next });
+    if ("after" in next) {
+      return Effect.flatMap(
+        Effect.promise(() => next.after),
+        () => answer(key, next.answer),
+      );
+    }
     return Effect.succeed({
       _tag: "present",
       snapshot: {
@@ -249,6 +274,7 @@ vi.mock(import("../../state/use-atom-command"), async (original) => {
   };
 });
 
+import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
 import { allReachableShellsLiveAtom } from "../../state/shell";
 import { selectThreadDiffPanelSelection, useDiffPanelStore } from "../../diffPanelStore";
@@ -305,7 +331,7 @@ function setup() {
   appAtomRegistry.set(discoverySettled, false);
   state.environments = [];
   state.threadRefs = [];
-  state.catalogLoaded = true;
+  state.catalogReady = true;
   state.hidingAnywhere = false;
   state.hiddenKeys = new Set();
   state.snapshots = new Map();
@@ -313,10 +339,13 @@ function setup() {
   state.interrupted = [];
   state.routeListeners.clear();
   state.deliver = undefined;
+  state.router = undefined;
 }
 
 /** Mounts the coordinator behind a desktop bridge that hands over `urls` once the renderer is ready. */
-async function mount(...urls: string[]) {
+const mount = (...urls: string[]) => mountTree(<DesktopWebLinkCoordinator />, {}, urls);
+
+async function mountTree(ui: ReactNode, options: RenderOptions, urls: string[]) {
   await using stack = new AsyncDisposableStack();
   stack.use(
     stubGlobal("desktopBridge", {
@@ -332,13 +361,7 @@ async function mount(...urls: string[]) {
       },
     }),
   );
-  stack.use(
-    await render(
-      <AppAtomRegistryProvider>
-        <DesktopWebLinkCoordinator />
-      </AppAtomRegistryProvider>,
-    ),
-  );
+  stack.use(await render(<AppAtomRegistryProvider>{ui}</AppAtomRegistryProvider>, options));
   return stack.move();
 }
 
@@ -438,8 +461,11 @@ describe("thread links", () => {
     connectionState: "connected",
   };
   const pc = { environmentId: "pc", environmentLabel: "teenylilpc", connectionState: "error" };
+  const vps = { environmentId: "vps", environmentLabel: "vps", connectionState: "connected" };
   const onMac = `local/${threadId}`;
   const onPc = `pc/${threadId}`;
+  const v2Link = (environmentId: string) => `t3-thread://v2/${environmentId}/${threadId}`;
+  const unreachablePc = "The thread is on teenylilpc, but T3 can't reach that machine right now.";
   const opened = (environmentId: string, id = threadId) => ({
     to: "/$environmentId/$threadId",
     params: { environmentId, threadId: id },
@@ -458,12 +484,18 @@ describe("thread links", () => {
     const close = vi.spyOn(toastManager, "close");
     const lookingIndex = () =>
       add.mock.calls.findIndex(([toast]) => toast.title === "Looking for the thread…");
+    const lookingId = () => add.mock.results[lookingIndex()]?.value;
     return {
       lookingShown: () => lookingIndex() !== -1,
       lookingClosed: () => {
-        const id = add.mock.results[lookingIndex()]?.value;
+        const id = lookingId();
         return id !== undefined && close.mock.calls.some(([closed]) => closed === id);
       },
+      /** What Base UI does when Alice closes the loading toast herself. */
+      dismissLooking: () => add.mock.calls[lookingIndex()]?.[0].onClose?.(),
+      /** Whether the result replaced the loading toast, rather than arriving as a toast of its own. */
+      resultReplacedLooking: () =>
+        lookingId() !== undefined && update.mock.calls.at(-1)?.[0] === lookingId(),
       result: () =>
         update.mock.calls.at(-1)?.[1] ??
         add.mock.calls.find(([toast]) => toast.type !== "loading")?.[0],
@@ -580,23 +612,6 @@ describe("thread links", () => {
     expect(state.loads).toEqual([onMac, onMac]);
   });
 
-  it("drops a lookup when the user moves to another page meanwhile", async () => {
-    setupThreadLink([mac]);
-    state.snapshots.set(onMac, ["hang"]);
-    using toasts = watchToasts();
-    await using _coordinator = await mount(v1Link);
-    await vi.waitFor(() => expect(state.loads).toEqual([onMac]));
-    await act(async () => {
-      for (const listener of state.routeListeners) listener({ pathChanged: true });
-    });
-    await vi.waitFor(() => expect(toasts.lookingClosed()).toBe(true));
-    await vi.waitFor(() => expect(state.interrupted).toEqual([onMac]));
-    // The link has finished: it stopped watching the route without opening or reporting anything.
-    await vi.waitFor(() => expect(state.routeListeners.size).toBe(0));
-    expect(state.navigate).not.toHaveBeenCalled();
-    expect(toasts.result()).toBeUndefined();
-  });
-
   it("drops a lookup when the coordinator unmounts meanwhile", async () => {
     setupThreadLink([mac]);
     state.snapshots.set(onMac, ["hang"]);
@@ -659,7 +674,7 @@ describe("thread links", () => {
 
   it("says T3 is still loading its machines instead of 'not found' at an empty startup", async () => {
     setup();
-    state.catalogLoaded = false;
+    state.catalogReady = false;
     using toasts = watchToasts();
     expect(await openAndReadToast(v1Link, toasts)).toMatchObject({
       title: "Could not open the thread",
@@ -679,12 +694,41 @@ describe("thread links", () => {
     expect(state.loads).toEqual([onMac, onMac]);
   });
 
-  it("still says it can't open a v2 link to a machine that isn't connected", async () => {
+  it("names a v2 link's saved machine when T3 can't reach it, without asking anyone", async () => {
     setupThreadLink([mac, pc]);
     using toasts = watchToasts();
-    expect(await openAndReadToast(`t3-thread://v2/pc/${threadId}`, toasts)).toMatchObject({
-      title: "Could not open the link",
-      description: "No connected environment has this thread.",
+    expect(await openAndReadToast(v2Link("pc"), toasts)).toMatchObject({
+      title: "Could not open the thread",
+      description: unreachablePc,
+    });
+    expect(state.loads).toEqual([]);
+  });
+
+  it("names a v2 link's connected machine when it doesn't answer in time", async () => {
+    setupThreadLink([mac, { ...pc, connectionState: "connected" }]);
+    state.snapshots.set(onPc, ["hang"]);
+    using toasts = watchToasts();
+    expect(await openAndReadToast(v2Link("pc"), toasts)).toMatchObject({
+      description: unreachablePc,
+    });
+    expect(state.loads).toEqual([onPc]);
+  });
+
+  it("says a v2 link's machine is one this app hasn't been connected to", async () => {
+    setupThreadLink([mac, pc]);
+    using toasts = watchToasts();
+    expect(await openAndReadToast(v2Link("elsewhere"), toasts)).toMatchObject({
+      description: "The thread is on a machine this app hasn't been connected to.",
+    });
+    expect(state.loads).toEqual([]);
+  });
+
+  it("says machines are still loading for a v2 link before the list of machines is ready", async () => {
+    setup();
+    state.catalogReady = false;
+    using toasts = watchToasts();
+    expect(await openAndReadToast(v2Link("pc"), toasts)).toMatchObject({
+      description: "T3 is still loading its machines. Try the link again in a moment.",
     });
   });
 
@@ -695,5 +739,197 @@ describe("thread links", () => {
       title: "Thread not found",
     });
     expect(state.loads).toEqual([onPc, onPc]);
+  });
+
+  it("names the disconnected machine whose cached list has a v1 link's thread, and stays put", async () => {
+    setupThreadLink([mac, pc]);
+    state.threadRefs = [{ environmentId: "pc", threadId }];
+    using toasts = watchToasts();
+    expect(await openAndReadToast(v1Link, toasts)).toMatchObject({
+      description: unreachablePc,
+    });
+    expect(state.loads).toEqual([onMac, onMac]);
+  });
+
+  it("opens a v1 link's thread on a connected machine over a disconnected one's cached row", async () => {
+    setupThreadLink([mac, pc, vps]);
+    state.threadRefs = [
+      { environmentId: "pc", threadId },
+      { environmentId: "vps", threadId },
+    ];
+    await using _coordinator = await mount(v1Link);
+    await vi.waitFor(() => expect(state.navigate).toHaveBeenCalledExactlyOnceWith(opened("vps")));
+    expect(state.loads).toEqual([]);
+  });
+
+  it("shows the result in a toast of its own when Alice dismissed the loading one", async () => {
+    setupThreadLink([mac]);
+    const server = Promise.withResolvers<void>();
+    state.snapshots.set(onMac, [{ after: server.promise, answer: "missing" }, "missing"]);
+    using toasts = watchToasts();
+    await using _coordinator = await mount(v1Link);
+    await vi.waitFor(() => expect(state.loads).toEqual([onMac]));
+    toasts.dismissLooking();
+    server.resolve();
+    await vi.waitFor(() => expect(toasts.result()).toMatchObject({ title: "Thread not found" }));
+    expect(toasts.resultReplacedLooking()).toBe(false);
+  });
+
+  it("turns the loading toast into an error when the link fails unexpectedly", async () => {
+    setupThreadLink([mac]);
+    state.snapshots.set(onMac, [{}]);
+    state.navigate.mockRejectedValueOnce(new Error("The router broke."));
+    using toasts = watchToasts();
+    await using _coordinator = await mount(v1Link);
+    await vi.waitFor(() =>
+      expect(toasts.result()).toMatchObject({
+        type: "error",
+        title: "Could not open the link",
+        description: "The router broke.",
+      }),
+    );
+    expect(toasts.resultReplacedLooking()).toBe(true);
+  });
+
+  it("drops a thread link still queued when a newer thread link arrives", async () => {
+    setupThreadLink([mac]);
+    state.threadRefs = [
+      { environmentId: "local", threadId: "first" },
+      { environmentId: "local", threadId: "second" },
+    ];
+    const confirmed = Promise.withResolvers<boolean>();
+    state.confirm.mockReturnValueOnce(confirmed.promise);
+    await using _coordinator = await mount(pairLink, "t3-thread://v1/first");
+    await vi.waitFor(() => expect(state.confirm).toHaveBeenCalledOnce());
+    await act(async () => state.deliver?.("t3-thread://v1/second"));
+    confirmed.resolve(false);
+    await vi.waitFor(() =>
+      expect(state.navigate).toHaveBeenCalledExactlyOnceWith(opened("local", "second")),
+    );
+  });
+
+  // fork: Electron opens the app at `/`, and the app's own launch redirects replace it: the index
+  // route opens a draft once the first project arrives, and a server welcome can open its
+  // bootstrap thread. These run the real router, with the coordinator mounted as the root route
+  // mounts it (__root.tsx).
+  describe("at launch, with the real router", () => {
+    const projectArrived = Atom.make(false).pipe(Atom.keepAlive);
+
+    /** Stands in for _chat.index.tsx: once a project arrives, opens a draft in place of `/`. */
+    function LaunchIndex() {
+      const handleNewThread = useNewThreadHandler();
+      const arrived = useAtomValue(projectArrived);
+      // Stands in for the index route, which opens a draft once the first project arrives.
+      useEffect(() => {
+        if (arrived) {
+          void handleNewThread(scopeProjectRef(environmentId, projectId), { replace: true });
+        }
+      }, [arrived, handleNewThread]);
+      return null;
+    }
+
+    function launchRouter() {
+      const rootRoute = createRootRoute({
+        component: () => (
+          <>
+            <DesktopWebLinkCoordinator />
+            <Outlet />
+          </>
+        ),
+      });
+      const routes = [
+        createRoute({ getParentRoute: () => rootRoute, path: "/", component: LaunchIndex }),
+        createRoute({ getParentRoute: () => rootRoute, path: "draft/$draftId" }),
+        createRoute({ getParentRoute: () => rootRoute, path: "settings" }),
+        createRoute({ getParentRoute: () => rootRoute, path: "$environmentId/$threadId" }),
+      ];
+      return createRouter({
+        routeTree: rootRoute.addChildren(routes),
+        history: createMemoryHistory({ initialEntries: ["/"] }),
+      });
+    }
+
+    /** Cold launch: the coordinator is ready at `/` before discovery settles. */
+    async function launch(...urls: string[]) {
+      appAtomRegistry.set(discoverySettled, false);
+      appAtomRegistry.set(projectArrived, false);
+      const router = launchRouter();
+      state.router = router;
+      await router.load();
+      const app = await mountTree(<RouterProvider router={router} />, { router: false }, urls);
+      return { router, app };
+    }
+
+    const firstProjectArrives = () =>
+      act(async () => {
+        state.projects = [project];
+        appAtomRegistry.set(projectArrived, true);
+      });
+    const shownThread = (router: AnyRouter) => router.state.matches.at(-1)?.params;
+
+    it("opens the thread after the index route opens a draft in place of `/`", async () => {
+      setupThreadLink([mac]);
+      const server = Promise.withResolvers<void>();
+      state.snapshots.set(onMac, [{ after: server.promise, answer: {} }]);
+      using toasts = watchToasts();
+      const { router, app } = await launch(v1Link);
+      await using _app = app;
+      await vi.waitFor(() => expect(state.loads).toEqual([onMac]));
+      expect(router.state.location.pathname).toBe("/");
+
+      await firstProjectArrives();
+      await vi.waitFor(() => expect(router.state.location.pathname).toMatch(/^\/draft\//));
+      server.resolve();
+      await vi.waitFor(() =>
+        expect(shownThread(router)).toEqual({ environmentId: "local", threadId }),
+      );
+      expect(toasts.lookingClosed()).toBe(true);
+      expect(toasts.result()).toBeUndefined();
+      expect(state.interrupted).toEqual([]);
+    });
+
+    it("names the machine it couldn't check after a server welcome opens its bootstrap thread", async () => {
+      setupThreadLink([mac, pc]);
+      const server = Promise.withResolvers<void>();
+      state.snapshots.set(onMac, [{ after: server.promise, answer: "missing" }, "missing"]);
+      using toasts = watchToasts();
+      const { router, app } = await launch(v1Link);
+      await using _app = app;
+      await vi.waitFor(() => expect(state.loads).toEqual([onMac]));
+
+      // The navigation __root.tsx makes for a welcome's bootstrap thread.
+      await act(() =>
+        router.navigate({
+          to: "/$environmentId/$threadId",
+          params: { environmentId: "local", threadId: "bootstrap" },
+          replace: true,
+        }),
+      );
+      server.resolve();
+      await vi.waitFor(() =>
+        expect(toasts.result()).toMatchObject({
+          description: "The thread may be on teenylilpc. T3 couldn't check there.",
+        }),
+      );
+      expect(shownThread(router)).toEqual({ environmentId: "local", threadId: "bootstrap" });
+    });
+
+    it("drops the lookup when Alice moves to another page herself", async () => {
+      setupThreadLink([mac]);
+      state.snapshots.set(onMac, ["hang"]);
+      using toasts = watchToasts();
+      const { router, app } = await launch(v1Link);
+      await using _app = app;
+      await vi.waitFor(() => expect(state.loads).toEqual([onMac]));
+      await firstProjectArrives();
+      await vi.waitFor(() => expect(router.state.location.pathname).toMatch(/^\/draft\//));
+      expect(state.interrupted).toEqual([]);
+
+      await act(() => router.navigate({ to: "/settings" }));
+      await vi.waitFor(() => expect(toasts.lookingClosed()).toBe(true));
+      await vi.waitFor(() => expect(state.interrupted).toEqual([onMac]));
+      expect(router.state.location.pathname).toBe("/settings");
+      expect(toasts.result()).toBeUndefined();
+    });
   });
 });

@@ -51,6 +51,14 @@ describe("threadLinkTarget", () => {
     expect(threadLinkTarget(link("unlisted"), known())).toBeNull();
   });
 
+  it("ignores a list cached from a machine that isn't connected now", () => {
+    const threadRefs = [ref(remote, "a"), ref(here, "a")];
+    expect(
+      threadLinkTarget(link("a"), known({ threadRefs, connectedEnvironmentIds: [remote] })),
+    ).toEqual(ref(remote, "a"));
+    expect(threadLinkTarget(link("b"), known({ connectedEnvironmentIds: [here] }))).toBeNull();
+  });
+
   it("opens a v2 link only while its machine is connected", () => {
     expect(threadLinkTarget(link("x", remote), known())).toEqual(ref(remote, "x"));
     expect(threadLinkTarget(link("x", "env-gone"), known())).toBeNull();
@@ -64,17 +72,30 @@ const unknown: ThreadLookup = { kind: "unknown" };
 
 describe("unlistedThreadOutcome", () => {
   const threadId = "fe526ea4" as ThreadId;
+  const pc = "env-pc" as EnvironmentId;
+  const machines = [
+    { environmentId: here, label: "teenylilmac" },
+    { environmentId: remote, label: "vps" },
+    { environmentId: pc, label: "teenylilpc" },
+  ];
   const input = (
     lookups: ReadonlyArray<readonly [EnvironmentId, string, ThreadLookup]>,
-    uncheckedLabels: ReadonlyArray<string> = [],
-    catalogLoaded = true,
+    overrides: Partial<UnlistedThreadInput> = {},
   ): UnlistedThreadInput => ({
     threadId,
     primaryEnvironmentId: here,
+    linkEnvironmentId: null,
     lookups: lookups.map(([environmentId, label, lookup]) => ({ environmentId, label, lookup })),
-    uncheckedLabels,
-    catalogLoaded,
+    machines,
+    listedOn: [],
+    catalogReady: true,
+    ...overrides,
   });
+  const everyoneMissing = [
+    [here, "teenylilmac", missing],
+    [remote, "vps", missing],
+    [pc, "teenylilpc", missing],
+  ] as const;
 
   it("opens the thread on the machine that has it, preferring this one", () => {
     expect(
@@ -100,25 +121,6 @@ describe("unlistedThreadOutcome", () => {
   });
 
   it("names the machines T3 couldn't check when no connected one has the thread", () => {
-    expect(unlistedThreadOutcome(input([[here, "teenylilmac", missing]], ["teenylilpc"]))).toEqual({
-      kind: "unreachable",
-      labels: ["teenylilpc"],
-      catalogLoading: false,
-    });
-    expect(
-      unlistedThreadOutcome(
-        input(
-          [
-            [here, "teenylilmac", missing],
-            [remote, "vps", unknown],
-          ],
-          ["teenylilpc"],
-        ),
-      ),
-    ).toEqual({ kind: "unreachable", labels: ["teenylilpc", "vps"], catalogLoading: false });
-  });
-
-  it("says the thread wasn't found only when every saved machine answered without it", () => {
     expect(
       unlistedThreadOutcome(
         input([
@@ -126,27 +128,83 @@ describe("unlistedThreadOutcome", () => {
           [remote, "vps", missing],
         ]),
       ),
-    ).toEqual({ kind: "not-found" });
-    expect(unlistedThreadOutcome(input([]))).toEqual({ kind: "not-found" });
+    ).toEqual({ kind: "unchecked", labels: ["teenylilpc"] });
+    expect(
+      unlistedThreadOutcome(
+        input([
+          [here, "teenylilmac", missing],
+          [remote, "vps", unknown],
+        ]),
+      ),
+    ).toEqual({ kind: "unchecked", labels: ["teenylilpc", "vps"] });
+  });
+
+  it("says the thread is on a machine T3 can't reach when that machine's list had it", () => {
+    expect(
+      unlistedThreadOutcome(
+        input(
+          [
+            [here, "teenylilmac", missing],
+            [remote, "vps", missing],
+          ],
+          { listedOn: [pc] },
+        ),
+      ),
+    ).toEqual({ kind: "unreachable", label: "teenylilpc" });
+  });
+
+  it("says the thread wasn't found only when every saved machine answered without it", () => {
+    expect(unlistedThreadOutcome(input(everyoneMissing))).toEqual({ kind: "not-found" });
+    expect(unlistedThreadOutcome(input([], { machines: [] }))).toEqual({ kind: "not-found" });
   });
 
   it("never says not found while the list of saved machines is still loading", () => {
-    expect(unlistedThreadOutcome(input([], [], false))).toEqual({
-      kind: "unreachable",
-      labels: [],
-      catalogLoading: true,
+    expect(unlistedThreadOutcome(input([], { machines: [], catalogReady: false }))).toEqual({
+      kind: "machines-loading",
     });
-    expect(unlistedThreadOutcome(input([[here, "teenylilmac", missing]], [], false))).toEqual({
-      kind: "unreachable",
-      labels: [],
-      catalogLoading: true,
+    expect(unlistedThreadOutcome(input(everyoneMissing, { catalogReady: false }))).toEqual({
+      kind: "machines-loading",
     });
   });
 
   it("says where an archived thread is, even while another machine isn't answering", () => {
-    expect(unlistedThreadOutcome(input([[here, "teenylilmac", archived]], ["teenylilpc"]))).toEqual(
-      { kind: "archived", label: "teenylilmac" },
-    );
+    expect(unlistedThreadOutcome(input([[here, "teenylilmac", archived]]))).toEqual({
+      kind: "archived",
+      label: "teenylilmac",
+    });
+  });
+
+  describe("a v2 link, which names its machine", () => {
+    const onPc = { linkEnvironmentId: pc } as const;
+
+    it("names its saved machine when T3 can't reach it or it doesn't answer", () => {
+      expect(unlistedThreadOutcome(input([], onPc))).toEqual({
+        kind: "unreachable",
+        label: "teenylilpc",
+      });
+      expect(unlistedThreadOutcome(input([[pc, "teenylilpc", unknown]], onPc))).toEqual({
+        kind: "unreachable",
+        label: "teenylilpc",
+      });
+    });
+
+    it("says its machine isn't one this app has been connected to", () => {
+      const gone = { linkEnvironmentId: "env-gone" as EnvironmentId };
+      expect(unlistedThreadOutcome(input([], gone))).toEqual({ kind: "unknown-machine" });
+      expect(unlistedThreadOutcome(input([], { ...gone, catalogReady: false }))).toEqual({
+        kind: "machines-loading",
+      });
+    });
+
+    it("takes its own machine's answer, whatever the others say", () => {
+      expect(unlistedThreadOutcome(input([[pc, "teenylilpc", missing]], onPc))).toEqual({
+        kind: "not-found",
+      });
+      expect(unlistedThreadOutcome(input([[pc, "teenylilpc", archived]], onPc))).toEqual({
+        kind: "archived",
+        label: "teenylilpc",
+      });
+    });
   });
 });
 
