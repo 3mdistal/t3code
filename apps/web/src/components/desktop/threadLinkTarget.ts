@@ -16,9 +16,10 @@ export interface KnownThreads {
 }
 
 /**
- * fork: the thread a `t3-thread://` link opens straight from the thread lists. A link without an
- * environment takes the one whose thread list has the thread, preferring this machine's; `null`
- * means no list has it, and the caller asks the connected machines for it (see FORK.md).
+ * fork: the thread a `t3-thread://` link opens straight from the thread lists. Only a connected
+ * machine's list counts: a disconnected one can still hold rows cached from before. A link without
+ * an environment takes the connected machine whose list has the thread, preferring this one; `null`
+ * means no connected list has it, and the caller asks the connected machines for it (see FORK.md).
  */
 export function threadLinkTarget(link: ThreadLink, known: KnownThreads): ScopedThreadRef | null {
   const threadId = link.threadId as ThreadId;
@@ -27,7 +28,9 @@ export function threadLinkTarget(link: ThreadLink, known: KnownThreads): ScopedT
       ? scopeThreadRef(link.environmentId as EnvironmentId, threadId)
       : null;
   }
-  const listed = known.threadRefs.filter((ref) => ref.threadId === threadId);
+  const listed = known.threadRefs.filter(
+    (ref) => ref.threadId === threadId && known.connectedEnvironmentIds.includes(ref.environmentId),
+  );
   return (
     listed.find((ref) => ref.environmentId === known.primaryEnvironmentId) ?? listed[0] ?? null
   );
@@ -78,16 +81,23 @@ export const confirmThreadLookup = Effect.fn("ThreadLink.confirmLookup")(functio
 export interface UnlistedThreadInput {
   readonly threadId: ThreadId;
   readonly primaryEnvironmentId: EnvironmentId | null;
+  /** The machine a v2 link names; `null` for a v1 link, whose thread may be on any of them. */
+  readonly linkEnvironmentId: EnvironmentId | null;
   /** Each asked machine's answer so far, with its name. */
   readonly lookups: ReadonlyArray<{
     readonly environmentId: EnvironmentId;
     readonly label: string;
     readonly lookup: ThreadLookup;
   }>;
-  /** Saved machines that weren't asked: not connected, or not yet connected when the lookup began. */
-  readonly uncheckedLabels: ReadonlyArray<string>;
+  /** The saved machines, with their names. */
+  readonly machines: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly label: string;
+  }>;
+  /** Machines whose thread list has the thread, from before T3 lost them. */
+  readonly listedOn: ReadonlyArray<EnvironmentId>;
   /** False while the list of saved machines itself is still loading. */
-  readonly catalogLoaded: boolean;
+  readonly catalogReady: boolean;
 }
 
 export type UnlistedThreadOutcome =
@@ -97,18 +107,19 @@ export type UnlistedThreadOutcome =
       readonly visibilityParentKey: string | null;
     }
   | { readonly kind: "archived"; readonly label: string }
-  | {
-      readonly kind: "unreachable";
-      readonly labels: ReadonlyArray<string>;
-      readonly catalogLoading: boolean;
-    }
+  /** The thread is on this saved machine, which T3 can't reach now. */
+  | { readonly kind: "unreachable"; readonly label: string }
+  /** The thread may be on one of these saved machines, which T3 couldn't check. */
+  | { readonly kind: "unchecked"; readonly labels: ReadonlyArray<string> }
+  /** A v2 link names a machine this app has never saved. */
+  | { readonly kind: "unknown-machine" }
+  | { readonly kind: "machines-loading" }
   | { readonly kind: "not-found" };
 
 /**
- * fork: a link's thread that no thread list has. It opens where a machine has it, and otherwise
- * the link says why it stays put instead of landing on the new-thread screen: the thread is
- * archived, it may be on a machine T3 couldn't check, or every machine said it doesn't have it.
- * Only a complete list of saved machines, each of which answered, makes "not found".
+ * fork: a link's thread that no connected thread list has: open it where a machine has it, or say
+ * why the link stays put (see FORK.md). The machine a v2 link names, or one whose list had a v1
+ * link's thread, is where it is. Only a ready catalog whose machines all answered makes "not found".
  */
 export function unlistedThreadOutcome(input: UnlistedThreadInput): UnlistedThreadOutcome {
   const primaryFirst = [...input.lookups].sort(
@@ -127,13 +138,30 @@ export function unlistedThreadOutcome(input: UnlistedThreadInput): UnlistedThrea
   }
   const archived = primaryFirst.find((entry) => entry.lookup.kind === "archived");
   if (archived !== undefined) return { kind: "archived", label: archived.label };
+  const answer = (environmentId: EnvironmentId) =>
+    input.lookups.find((entry) => entry.environmentId === environmentId);
+  const label = (environmentId: EnvironmentId) =>
+    answer(environmentId)?.label ??
+    input.machines.find((machine) => machine.environmentId === environmentId)?.label;
+  if (input.linkEnvironmentId !== null) {
+    if (answer(input.linkEnvironmentId)?.lookup.kind === "missing") return { kind: "not-found" };
+    const home = label(input.linkEnvironmentId);
+    if (home !== undefined) return { kind: "unreachable", label: home };
+    return input.catalogReady ? { kind: "unknown-machine" } : { kind: "machines-loading" };
+  }
+  const listedHome = input.listedOn
+    .filter((environmentId) => answer(environmentId)?.lookup.kind !== "missing")
+    .map(label)
+    .find((home) => home !== undefined);
+  if (listedHome !== undefined) return { kind: "unreachable", label: listedHome };
   const labels = [
-    ...input.uncheckedLabels,
+    ...input.machines
+      .filter((machine) => answer(machine.environmentId) === undefined)
+      .map((machine) => machine.label),
     ...input.lookups.filter((entry) => entry.lookup.kind === "unknown").map((entry) => entry.label),
   ];
-  return labels.length > 0 || !input.catalogLoaded
-    ? { kind: "unreachable", labels, catalogLoading: !input.catalogLoaded }
-    : { kind: "not-found" };
+  if (labels.length > 0) return { kind: "unchecked", labels };
+  return input.catalogReady ? { kind: "not-found" } : { kind: "machines-loading" };
 }
 
 export interface TagFilterView {
@@ -146,9 +174,10 @@ export interface TagFilterView {
 }
 
 /**
- * fork: whether the thread route would send this thread home because of the tag filter
- * (ThreadRouteView.tsx): a listed thread the filter hides, or, while any machine hides tags, a
- * thread off the list that isn't the child of a listed, visible parent.
+ * fork: whether the thread route would send this thread home because of the tag filter: a listed
+ * thread the filter hides, or, while any machine hides tags, a thread off the list that isn't the
+ * child of a listed, visible parent. Twin of `hiddenByTagFilter` and `offShellBlocked` in
+ * ThreadRouteView.tsx, which reads the same atoms through hooks; change the two together.
  */
 export function hiddenByTagFilter(
   target: ScopedThreadRef,
