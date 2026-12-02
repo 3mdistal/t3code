@@ -1,6 +1,13 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
+import {
+  type ThreadSnapshotLoadResult,
+  visibilityParentKey,
+} from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import type { ThreadLink } from "@t3tools/shared/promptLinks";
+import type * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
 
 export interface KnownThreads {
   readonly threadRefs: ReadonlyArray<ScopedThreadRef>;
@@ -27,34 +34,81 @@ export function threadLinkTarget(link: ThreadLink, known: KnownThreads): ScopedT
 }
 
 /**
- * fork: what one connected machine said when asked for a thread no list has: it has it, has it
- * archived, doesn't have it (or deleted it), or didn't answer in time.
+ * fork: what one connected machine said when asked for a thread no list has: it has it (with the
+ * thread the tag filter judges it by, if any), has it archived, doesn't have it, or didn't answer.
  */
-export type ThreadLookup = "found" | "archived" | "missing" | "unknown";
+export type ThreadLookup =
+  | { readonly kind: "found"; readonly visibilityParentKey: string | null }
+  | { readonly kind: "archived" }
+  | { readonly kind: "missing" }
+  | { readonly kind: "unknown" };
+
+export const UNKNOWN_THREAD_LOOKUP: ThreadLookup = { kind: "unknown" };
+
+/** The thread page's detail load asks again this soon after a 404 (threads.ts). */
+const THREAD_LOOKUP_RETRY_DELAY: Duration.Input = "250 millis";
+
+function readThreadSnapshot(
+  environmentId: EnvironmentId,
+  result: ThreadSnapshotLoadResult,
+): ThreadLookup {
+  if (result._tag === "missing") return { kind: "missing" };
+  if (result._tag === "unavailable") return UNKNOWN_THREAD_LOOKUP;
+  const { thread } = result.snapshot.projection;
+  if (thread.deletedAt !== null) return { kind: "missing" };
+  if (thread.archivedAt !== null) return { kind: "archived" };
+  return { kind: "found", visibilityParentKey: visibilityParentKey(environmentId, thread) };
+}
+
+/**
+ * fork: asks one machine's server for the thread through the snapshot load the thread page uses,
+ * so the answer is this request's, never a projection cached from before. A 404 can mean the
+ * thread isn't created yet, so, like the thread page, it asks once more before calling it missing.
+ */
+export const confirmThreadLookup = Effect.fn("ThreadLink.confirmLookup")(function* (
+  environmentId: EnvironmentId,
+  load: Effect.Effect<ThreadSnapshotLoadResult>,
+) {
+  const first = yield* load;
+  if (first._tag !== "missing") return readThreadSnapshot(environmentId, first);
+  yield* Effect.sleep(THREAD_LOOKUP_RETRY_DELAY);
+  return readThreadSnapshot(environmentId, yield* load);
+});
 
 export interface UnlistedThreadInput {
   readonly threadId: ThreadId;
   readonly primaryEnvironmentId: EnvironmentId | null;
-  /** Each connected machine's answer, with its name. */
+  /** Each asked machine's answer so far, with its name. */
   readonly lookups: ReadonlyArray<{
     readonly environmentId: EnvironmentId;
     readonly label: string;
     readonly lookup: ThreadLookup;
   }>;
-  /** Saved machines that aren't connected, so weren't asked. */
-  readonly unconnectedLabels: ReadonlyArray<string>;
+  /** Saved machines that weren't asked: not connected, or not yet connected when the lookup began. */
+  readonly uncheckedLabels: ReadonlyArray<string>;
+  /** False while the list of saved machines itself is still loading. */
+  readonly catalogLoaded: boolean;
 }
 
 export type UnlistedThreadOutcome =
-  | { readonly kind: "open"; readonly threadRef: ScopedThreadRef }
+  | {
+      readonly kind: "open";
+      readonly threadRef: ScopedThreadRef;
+      readonly visibilityParentKey: string | null;
+    }
   | { readonly kind: "archived"; readonly label: string }
-  | { readonly kind: "unreachable"; readonly labels: ReadonlyArray<string> }
+  | {
+      readonly kind: "unreachable";
+      readonly labels: ReadonlyArray<string>;
+      readonly catalogLoading: boolean;
+    }
   | { readonly kind: "not-found" };
 
 /**
- * fork: a v1 link's thread that no thread list has. It opens where a machine has it, and
- * otherwise the link says why it stays put instead of landing on the new-thread screen: the
- * thread is archived, it may be on a machine that isn't answering, or no machine has it.
+ * fork: a link's thread that no thread list has. It opens where a machine has it, and otherwise
+ * the link says why it stays put instead of landing on the new-thread screen: the thread is
+ * archived, it may be on a machine T3 couldn't check, or every machine said it doesn't have it.
+ * Only a complete list of saved machines, each of which answered, makes "not found".
  */
 export function unlistedThreadOutcome(input: UnlistedThreadInput): UnlistedThreadOutcome {
   const primaryFirst = [...input.lookups].sort(
@@ -62,15 +116,47 @@ export function unlistedThreadOutcome(input: UnlistedThreadInput): UnlistedThrea
       Number(right.environmentId === input.primaryEnvironmentId) -
       Number(left.environmentId === input.primaryEnvironmentId),
   );
-  const found = primaryFirst.find((entry) => entry.lookup === "found");
-  if (found !== undefined) {
-    return { kind: "open", threadRef: scopeThreadRef(found.environmentId, input.threadId) };
+  for (const entry of primaryFirst) {
+    if (entry.lookup.kind === "found") {
+      return {
+        kind: "open",
+        threadRef: scopeThreadRef(entry.environmentId, input.threadId),
+        visibilityParentKey: entry.lookup.visibilityParentKey,
+      };
+    }
   }
-  const archived = primaryFirst.find((entry) => entry.lookup === "archived");
+  const archived = primaryFirst.find((entry) => entry.lookup.kind === "archived");
   if (archived !== undefined) return { kind: "archived", label: archived.label };
   const labels = [
-    ...input.unconnectedLabels,
-    ...input.lookups.filter((entry) => entry.lookup === "unknown").map((entry) => entry.label),
+    ...input.uncheckedLabels,
+    ...input.lookups.filter((entry) => entry.lookup.kind === "unknown").map((entry) => entry.label),
   ];
-  return labels.length > 0 ? { kind: "unreachable", labels } : { kind: "not-found" };
+  return labels.length > 0 || !input.catalogLoaded
+    ? { kind: "unreachable", labels, catalogLoading: !input.catalogLoaded }
+    : { kind: "not-found" };
+}
+
+export interface TagFilterView {
+  /** Whether any connected machine is hiding tagged threads. */
+  readonly hidingAnywhere: boolean;
+  /** Listed threads the tag filter hides, by `threadKey`. */
+  readonly hiddenKeys: ReadonlySet<string>;
+  /** Whether the thread list has this thread, by `threadKey`. */
+  readonly isListed: (key: string) => boolean;
+}
+
+/**
+ * fork: whether the thread route would send this thread home because of the tag filter
+ * (ThreadRouteView.tsx): a listed thread the filter hides, or, while any machine hides tags, a
+ * thread off the list that isn't the child of a listed, visible parent.
+ */
+export function hiddenByTagFilter(
+  target: ScopedThreadRef,
+  parentKey: string | null,
+  view: TagFilterView,
+): boolean {
+  const key = threadKey(target);
+  if (view.hiddenKeys.has(key)) return true;
+  if (view.isListed(key) || !view.hidingAnywhere) return false;
+  return !(parentKey !== null && view.isListed(parentKey) && !view.hiddenKeys.has(parentKey));
 }
