@@ -644,9 +644,11 @@ an error". Unless the installed app has a Developer ID (a team ID), the app now 
    link is written, `A` or `./A`) through its own folder, and a Java class file (which shares the universal-binary
    magic) isn't taken for code. The walk skips `.asar` archives, which Electron's `fs` shows as folders of files
    that aren't on disk; native modules sit beside them in `app.asar.unpacked` and are signed there. Each keeps its
-   identifier, entitlements and flags, gains the hardened runtime, and gets a designated requirement bound to the certificate, with the identifier quoted so a quote or backslash in it
-   can't change the requirement. A universal binary's entitlements are read per architecture, and slices that differ
-   are refused rather than merged. A library that has entitlements is signed with `--force-library-entitlements`,
+   identifier, entitlements and flags, and gets a designated requirement bound to the certificate, with the
+   identifier quoted so a quote or backslash in it can't change the requirement. Unlike `mac-sign.py`, it never adds
+   the hardened runtime: code keeps it only where the release has it, since Electron can't start under it without
+   the JIT entitlement releases pair it with. A universal binary's entitlements are read per architecture, and
+   slices that differ are refused rather than merged. A library that has entitlements is signed with `--force-library-entitlements`,
    which macOS 15 needs to keep them; only codesign calling it an unrecognized option drops the flag, and any other
    failure stops the install. It then checks the requirement again. If the keychain has no signing identity for that
    certificate (matched on the fingerprint column of `security find-identity`, not on a name), or the re-signed app
@@ -691,17 +693,19 @@ Drop this patch when the fork's Mac builds are signed with a Developer ID.
 - `apps/desktop/src/updates/DesktopUpdates.ts`: keeps the downloaded zip once the update is offerable, passes the log
   folder and the downloaded version, and names Squirrel.Mac's signature refusal.
 - `.github/workflows/fork-mac-update-check.yml` and `scripts/fork/smoke-mac-update.ts`: on pull requests that touch
-  the updater, a GitHub macOS 26 runner and a macOS 15 one (26 runners are often unavailable) each package one
-  bundle as two versions, install the older one in `/Applications`, and update it to the newer one through the app's
-  own update calls, from a local feed. The new build must be in place, signed, swapped in one step, and still
-  running 15 seconds after it reopens, with no staging folder left. When it doesn't reopen, the check records why:
-  its signature, Gatekeeper's verdict, whether opening it again or starting it directly works, what macOS logged and
-  any crash report. First the last release without this patch tries the same update and must stay as it was. Then
-  the older build, signed with a throwaway self-signed certificate in a throwaway keychain the way Alice's own Mac
-  updater signs hers, updates the same way, so the app re-signs the update with real codesign; the new build must
-  also meet the older one's requirement. A step on its own checks that `xattr -drs` clears a folder without touching
-  what its links point to. Each launch first deletes the app's `t3code Safe Storage` keychain key, since a key
-  another build made would hold the app on a keychain prompt nobody answers there.
+  the updater, a GitHub macOS runner packages one bundle as two versions, installs the older one in `/Applications`,
+  and updates it to the newer one through the app's own update calls, from a local feed. It packages with
+  `CSC_FOR_PULL_REQUEST`, since electron-builder otherwise skips signing on pull requests and leaves a bare ad hoc
+  signature without the hardened runtime and entitlements releases have; it signs ad hoc, with no secret. The new
+  build must be in place, signed, swapped in one step, and still running 15 seconds after it reopens, with no
+  staging folder left. When it doesn't reopen, the check records why: its signature, Gatekeeper's verdict, whether
+  opening it again or starting it directly works, what macOS logged and any crash report. First the last release
+  without this patch tries the same update and must stay as it was. Then the older build, signed with a throwaway
+  self-signed certificate in a throwaway keychain the way Alice's own Mac updater signs hers, updates the same way,
+  so the app re-signs the update with real codesign; the new build must also meet the older one's requirement. A
+  step on its own checks that `xattr -drs` clears a folder without touching what its links point to. Each launch
+  first deletes the app's `t3code Safe Storage` keychain key, since a key another build made would hold the app on a
+  keychain prompt nobody answers there.
 - Tests: `apps/desktop/src/updates/MacAdHocUpdate.fork.test.ts` covers the signature checks and the bundle path, and
   runs the install script against temporary folders, with a stand-in for macOS's swap: a normal swap, an app that
   doesn't quit, an app another updater replaced while the script waited, and a refused swap. Off macOS it also runs
