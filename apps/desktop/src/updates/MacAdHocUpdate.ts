@@ -620,7 +620,7 @@ async function signCode(
 /**
  * Signs the app inside-out with one keychain certificate, as this Mac's own updater does
  * (teenylilconfig's mac-sign.py). Each piece of code keeps its identifier, entitlements and
- * flags, gains the hardened runtime, and gets a designated requirement bound to the certificate.
+ * flags, and gets a designated requirement bound to the certificate.
  */
 async function signWithCertificate(
   exec: Exec,
@@ -644,8 +644,10 @@ async function signWithCertificate(
       if (identifier === undefined || flags === undefined) {
         throw new Error(`codesign did not report the identifier and flags of ${code.path}.`);
       }
-      // Drops the ad hoc and linker-signed flags, keeps the rest, and adds the hardened runtime.
-      const options = (Number.parseInt(flags, 16) & ~0x20002) | 0x10000;
+      // Drops the ad hoc and linker-signed flags and keeps the rest, the hardened runtime included
+      // where the release has it. mac-sign.py adds the runtime to everything, but Electron can't
+      // start under it without the JIT entitlement, which releases pair with the runtime.
+      const options = Number.parseInt(flags, 16) & ~0x20002;
       const machO = code.executable === null ? null : await machOAt(code.executable);
       const label = NodePath.posix.relative(NodePath.posix.dirname(app), code.path);
       const readEntitlements = (suffix: string) =>
@@ -665,8 +667,7 @@ async function signWithCertificate(
           "--sign",
           identity,
           "--timestamp=none",
-          "--options",
-          `0x${options.toString(16)}`,
+          ...(options === 0 ? [] : ["--options", `0x${options.toString(16)}`]),
           "--identifier",
           identifier,
           "--requirements",
