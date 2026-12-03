@@ -274,6 +274,12 @@ const prepareInstall = (() => {
   return Effect.fn("ElectronUpdater.prepareInstall")(
     function* () {
       if (!(autoUpdater instanceof MacUpdater)) return;
+      // fork: a Mac that installs its own update skips Squirrel's staging, which refuses it (FORK.md).
+      const squirrelInstalls = yield* MacAdHocUpdate.squirrelInstalls({
+        isPackaged: Electron.app.isPackaged,
+        executablePath: process.execPath,
+      });
+      if (!squirrelInstalls) return;
       if (!current && inFlight) yield* Deferred.await(inFlight).pipe(Effect.ignore);
       yield* Deferred.await(current ?? start());
     },

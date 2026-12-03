@@ -341,9 +341,13 @@ function fakeMac(options: FakeMacOptions): FakeMac {
       );
     }
     if (args[0] === "-d" && args[1] === "--verbose=4") {
+      // As a release ships: ad hoc with the hardened runtime, except a library only the linker signed.
+      const flags = code.endsWith(".dylib")
+        ? "0x20002(adhoc,linker-signed)"
+        : "0x10002(adhoc,runtime)";
       return ok(
         "",
-        `Executable=${code}\nIdentifier=${identifierOf(code)}\nCodeDirectory v=20500 size=1 flags=0x20002(adhoc,linker-signed) hashes=1+0\n`,
+        `Executable=${code}\nIdentifier=${identifierOf(code)}\nCodeDirectory v=20500 size=1 flags=${flags} hashes=1+0\n`,
       );
     }
     if (args[0] === "-d" && args[1] === "--entitlements") {
@@ -491,15 +495,12 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           "Contents/Frameworks/T3 Code (Beta) Helper.app",
           ".",
         ]);
-        for (const { args } of mac.signed) {
-          expect(args.slice(0, 5)).toEqual([
-            "--force",
-            "--sign",
-            LEAF,
-            "--timestamp=none",
-            "--options",
-          ]);
-          expect(args[5]).toBe("0x10000");
+        for (const { code, args } of mac.signed) {
+          expect(args.slice(0, 4)).toEqual(["--force", "--sign", LEAF, "--timestamp=none"]);
+          // The hardened runtime stays where the release has it and is never added: Electron
+          // can't start under it without the JIT entitlement.
+          if (code.endsWith(".dylib")) expect(args).not.toContain("--options");
+          else expect(args.slice(4, 6)).toEqual(["--options", "0x10000"]);
           expect(args).not.toContain("--force-library-entitlements");
         }
         const appArgs = mac.signed.at(-1)?.args ?? [];
