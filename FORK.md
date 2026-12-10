@@ -1706,6 +1706,7 @@ cut patch keeps its entry above, which names the upstream pull request. These le
 | v0.1.12    | A browser screenshot finishes while Windows hides T3                     | #40263 (upstream prods a hidden guest)  |
 | v0.1.13    | A delegated thread settles as soon as its task ends                      | #43558 (finished subagents settle)      |
 | v0.1.14    | Upstream's megabyte approval-text test gets time on GitHub's runners     | #47062 (the test splits 64 KB now)      |
+| v0.1.15    | The ownership lock check stats off the event loop on Windows             | #50583 (an async stat everywhere)       |
 
 ## Versions
 
