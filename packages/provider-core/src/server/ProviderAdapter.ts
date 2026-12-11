@@ -632,6 +632,8 @@ export interface ProviderAdapterOpenSessionInput {
   readonly resumeFromSession?: OrchestrationV2ProviderSession;
   readonly initialNativeThreadId?: string;
   readonly initialProviderItemIdentityVersion?: 2;
+  /** fork: the session only answers `mcpApps`, on a process that never gets a prompt. See FORK.md. */
+  readonly idleMcpApps?: true;
 }
 
 export interface ProviderAdapterEnsureThreadInput {
@@ -939,7 +941,7 @@ export interface ProviderAdapterSessionRuntime {
   readonly assertNativeThreadResumable?: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;
     readonly nativeThreadHasTurns: boolean;
-  }) => Effect.Effect<void, ProviderAdapterV2Error>;
+  }) => Effect.Effect<void, ProviderAdapterError>;
   /** False means the native protocol explicitly does not support history injection. */
   readonly injectHistory?: (
     input: ProviderAdapterHistoricalContext & {
@@ -1018,7 +1020,7 @@ export interface ProviderAdapterSessionRuntime {
   readonly stopBackgroundTasks?: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;
     readonly taskIds: ReadonlyArray<string>;
-  }) => Effect.Effect<void, ProviderAdapterV2Error>;
+  }) => Effect.Effect<void, ProviderAdapterError>;
   /**
    * Marks or unmarks background tasks the agent will resume from, using the ids the agent saw.
    * Ids not running on this provider thread come back unmatched and change nothing. Each mark
@@ -1130,6 +1132,8 @@ export class ProviderAdapter extends Context.Service<
       readonly text: string;
       readonly providerThreadId: ProviderThreadId;
     }) => Effect.Effect<boolean>;
+    /** fork: `openSession` takes `idleMcpApps`. See FORK.md. */
+    readonly servesIdleMcpApps?: true;
     readonly openSession: (
       input: ProviderAdapterOpenSessionInput,
     ) => Effect.Effect<ProviderAdapterSessionRuntime, ProviderAdapterError, Scope.Scope>;

@@ -13,6 +13,7 @@ import { isClaudeTranscriptMissing } from "./ClaudeLostSession.ts";
 import { makeClaudeWakeOwnership, claudeWakeTaskIds } from "./ClaudeWakeOwnership.ts"; // fork: see FORK.md.
 import { makeClaudeRuntimeRequests, offerClaudeSteer } from "./ClaudeRuntimeRequests.ts"; // fork: see FORK.md.
 import { runtimeModeAnswersMcpApprovals } from "./McpApprovalPrompts.ts"; // fork: see FORK.md.
+import { awaitClaudeIdleServer, openClaudeIdleQuery } from "./ClaudeIdleMcpApps.ts"; // fork: see FORK.md.
 import {
   commandDescription,
   dynamicToolTitle,
@@ -165,7 +166,7 @@ import {
   type ProviderThreadId,
   type RunId,
   type ResolvedMcpServer,
-  type ThreadId,
+  ThreadId,
   resolveIdleCompaction,
   isDelegatedAppThread,
 } from "@t3tools/contracts";
@@ -6815,9 +6816,62 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     { readonly providerTurnId: string; readonly skills: ReadonlyMap<string, ClaudeSkillTarget> }
   >();
 
+  // fork: see FORK.md, "App views open in idle threads".
+  const openIdleMcpAppsQuery = Effect.fn("ClaudeAdapter.openIdleMcpAppsQuery")(
+    function* (input: ProviderAdapter.ProviderAdapterOpenSessionInput) {
+      const { cwd } = input.runtimePolicy;
+      const launchSettings = yield* readClaudeLaunchArgSettings({
+        settings: adapterOptions.settings,
+        cwd,
+        fileSystem,
+        path,
+      });
+      const open = queryRunner.open({
+        // Its own ID, so it doesn't replace the thread's memory scope or share its task list.
+        threadId: ThreadId.make(`${input.threadId}:idle-apps`),
+        providerSessionId: input.providerSessionId,
+        options: {
+          ...makeClaudeQueryOptions({
+            modelSelection: input.modelSelection,
+            modelCatalog,
+            nativeThreadId: yield* queryRunner.allocateSessionId,
+            resume: false,
+            cwd,
+            settings: adapterOptions.settings,
+            // The launch settings can hold deny rules, which app calls check.
+            sdkSettings: {
+              ...(launchSettings === undefined ? {} : claudeSdkLaunchArgSettings(launchSettings)),
+              disableAllHooks: true,
+            },
+            environment: adapterOptions.environment,
+            tools: [],
+          }),
+          persistSession: false,
+        },
+      });
+      return yield* openClaudeIdleQuery(
+        adapterOptions.installationGate === undefined
+          ? open
+          : adapterOptions.installationGate.execute(adapterOptions.instanceId, open),
+      );
+    },
+    (effect, input) =>
+      effect.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProviderAdapter.ProviderAdapterOpenSessionError({
+              driver: CLAUDE_PROVIDER,
+              providerSessionId: input.providerSessionId,
+              cause,
+            }),
+        ),
+      ),
+  );
+
   return ProviderAdapter.ProviderAdapter.of({
     instanceId: adapterOptions.instanceId,
     driver: CLAUDE_PROVIDER,
+    servesIdleMcpApps: true, // fork: see FORK.md, "App views open in idle threads".
     getCapabilities: Effect.fn("ClaudeAdapter.getCapabilities")(function () {
       return Effect.succeed(ClaudeProviderCapabilities);
     }),
@@ -7662,7 +7716,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         // fork: callback retirement and answer delivery claim the same request; see FORK.md.
         const pendingRuntimeRequests =
           yield* makeClaudeRuntimeRequests<PendingClaudeRuntimeRequest>(
-            Effect.fn("ClaudeAdapterV2.publishRuntimeRequest")(function* ({
+            Effect.fn("ClaudeAdapter.publishRuntimeRequest")(function* ({
               node,
               request,
               turnItem,
@@ -10424,10 +10478,28 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           },
         );
 
+        // fork: see FORK.md, "App views open in idle threads".
+        const idleQuery =
+          input.idleMcpApps === true ? yield* openIdleMcpAppsQuery(input) : undefined;
+
         // App requests never start a CLI; they reuse the live process that ran the tool.
         const mcpAppQuery = Effect.fn("ClaudeAdapter.mcpAppQuery")(function* (
           providerThread: OrchestrationV2ProviderThread,
+          server: string, // fork: see FORK.md, "App views open in idle threads".
         ) {
+          if (idleQuery !== undefined) {
+            const query = yield* awaitClaudeIdleServer(idleQuery, server).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: CLAUDE_PROVIDER,
+                    detail: "Claude could not reach the app's MCP server.",
+                    cause,
+                  }),
+              ),
+            );
+            return { query };
+          }
           const liveQuery = yield* liveQueryForThread(providerThread);
           if (!claudeSupportsMcpApps(liveQuery.capabilities)) {
             return yield* new ProviderAdapter.ProviderAdapterProtocolError({
@@ -10443,7 +10515,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           providerThread: OrchestrationV2ProviderThread,
           server: string,
         ) {
-          const liveQuery = yield* mcpAppQuery(providerThread);
+          const liveQuery = yield* mcpAppQuery(providerThread, server);
           const statuses = yield* liveQuery.query.mcpServerStatus.pipe(
             Effect.mapError(
               (cause) =>
@@ -11820,7 +11892,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         });
 
         // fork: construct the same durable notice for process loss and idle-budget cancellation; see FORK.md.
-        const makeWakeCancellationNotice = Effect.fn("ClaudeAdapterV2.makeWakeCancellationNotice")(
+        const makeWakeCancellationNotice = Effect.fn("ClaudeAdapter.makeWakeCancellationNotice")(
           function* (
             context: ActiveClaudeTurnContext,
             message = "Claude exited before its background wake could be delivered. The pending native wake was cancelled.",
@@ -12310,7 +12382,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 ),
               clearIfCurrent: retire,
               onRunEndedWithoutStarting: retire,
-              retryOnFailure: Effect.fn("ClaudeAdapterV2.retryWake")(function* () {
+              retryOnFailure: Effect.fn("ClaudeAdapter.retryWake")(function* () {
                 if (!(yield* isCurrent)) return;
                 const delay = Math.min(1_000 * 2 ** Math.min(attempt++, 6), 60_000);
                 yield* Effect.logWarning("orchestration-v2.claude-wake-dispatch-retry", {
@@ -18129,7 +18201,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               // fork: once retired, a late Cancel must never reach the live query; see FORK.md.
               const delivered = yield* pendingRuntimeRequests.respond(
                 String(requestInput.requestId),
-                Effect.fn("ClaudeAdapterV2.deliverRuntimeResponse")(function* (pending) {
+                Effect.fn("ClaudeAdapter.deliverRuntimeResponse")(function* (pending) {
                   if (pending.type === "user_input") {
                     yield* Deferred.succeed(pending.answers, requestInput.answers ?? {});
                     return;
