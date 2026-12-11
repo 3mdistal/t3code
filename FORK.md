@@ -1695,6 +1695,39 @@ moves the task on, dispatches whichever run is due when it resumes. Upstream has
   `ScheduledTaskService.schedule.test.ts` bring the server back the next morning, before that day's slot, so they
   still test the skip.
 
+### App views open in idle threads (`fork:`)
+
+An MCP app's view in a thread, such as an Agent-Native page, can ask its server for something once it's on screen. An
+Agent-Native view does that whenever its sign-in link has been used or has expired, which takes five minutes. Upstream
+answers only through the Claude process that ran the tool, and the idle timer stops that process two minutes after the
+thread's last turn. So any view older than that showed "App did not load" until someone sent the thread a message.
+Alice asked on Dec 11, 2026 for those views to open.
+
+Now a request from a view whose session has stopped starts a Claude process for that thread that never gets a prompt,
+so it runs no turn and spends no usage. Claude's control channel lists and calls the MCP server's tools, as it does in
+a live session. One process serves a thread's views and closes 60 s after their last request. At most four threads
+have one at once, and none starts while memory is critical (Memory and CPU limits, above) or the Claude account is
+off in settings. A running session is always used first.
+
+- The checks are upstream's: the view reaches only its own server, tools hidden from apps stay hidden, Claude's deny
+  rules apply, and T3 asks before a tool that isn't read-only. The process runs with no built-in tools, with hooks off
+  and without saving a session.
+- Showing a view doesn't start a process. A view on screen also asks for its own tool's definition, with the same
+  request a call starts with, so the clients set the new `forCall` on that request when a call follows. A client
+  without it, such as a stock app, stops at that request with upstream's answer.
+- A request has five minutes to answer. Changing the account's settings or turning it off closes its processes.
+- It covers the MCP servers Claude loads itself. A server T3 hands to Claude for a turn isn't there without one, and
+  other providers don't offer this, so those views still ask for a message.
+- `mcpApps/IdleMcpApps.ts` in `apps/server/src` finds the thread's adapter and keeps the processes. It's a
+  `Context.Reference` that does nothing by default, so upstream's tests need no new layer. `McpAppRequests.ts` asks
+  it once a session turns out to be stopped, and `runtimeLayer.ts` provides it.
+- `Adapters/ClaudeIdleMcpApps.ts` opens the process and waits for the server to connect. `ClaudeAdapterV2.ts` opens
+  one for a session with the new `idleMcpApps`, and its `mcpAppQuery` uses it. `ProviderAdapter.ts` in
+  `packages/provider-core` adds that input and `servesIdleMcpApps`.
+- Contracts add `forCall` to `McpAppToolInfoInput`; `McpAppFrame.tsx` and mobile's `McpAppWebView.tsx` set it.
+  Nothing is saved, so there's no migration, event type or setting.
+- Tests: `mcpApps/IdleMcpApps.fork.test.ts` runs requests through the real Claude adapter over a scripted process.
+
 ## Dropped patches
 
 A sync drops a patch once upstream does the same thing, and cuts one down to what upstream still doesn't do. A

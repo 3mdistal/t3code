@@ -8,6 +8,7 @@ import * as OrchestrationCommandReceipts from "../persistence/OrchestrationComma
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
+import * as IdleMcpApps from "../mcpApps/IdleMcpApps.ts"; // fork: see FORK.md, "App views open in idle threads".
 import * as McpAppRequests from "../mcpApps/McpAppRequests.ts";
 import * as McpSignInNotices from "../mcp/McpSignInNotices.ts";
 import * as McpSignIn from "../mcpApps/McpSignIn.ts";
@@ -429,12 +430,15 @@ const layerProviderRuntimeRecoveryProvided = ProviderRuntimeRecoveryService.laye
 );
 
 const layerMcpAppRequestsProvided = McpAppRequests.layer.pipe(
+  Layer.provide(IdleMcpApps.layer), // fork: see FORK.md, "App views open in idle threads".
   Layer.provide(
     Layer.mergeAll(
       McpAppModelContext.layer,
       layerOrchestratorProvided,
       layerThreadManagementProvided,
       layerProviderSessionManagerProvided,
+      ProviderAdapterRegistry.layerFromProviderInstanceRegistry,
+      layerRuntimePolicyProvided,
     ),
   ),
 );
