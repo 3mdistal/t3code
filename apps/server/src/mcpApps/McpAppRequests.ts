@@ -24,6 +24,7 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { IdleMcpApps } from "./IdleMcpApps.ts"; // fork: see FORK.md, "App views open in idle threads".
 import * as McpAppModelContext from "./McpAppModelContext.ts";
 
 /** Reports stopped sessions without starting them; app views must not spend provider turns. */
@@ -61,6 +62,7 @@ const make = Effect.gen(function* () {
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
   const modelContext = yield* McpAppModelContext.McpAppModelContext;
+  const idleMcpApps = yield* IdleMcpApps;
 
   const fail = (threadId: ThreadId, reason: McpAppRequestError["reason"], cause?: unknown) =>
     new McpAppRequestError({ threadId, reason, ...(cause === undefined ? {} : { cause }) });
@@ -86,7 +88,7 @@ const make = Effect.gen(function* () {
     return { app, providerThreadId: item.providerThreadId };
   });
 
-  const resolve = Effect.fn("McpAppRequests.resolve")(function* (input: {
+  const resolveLive = Effect.fn("McpAppRequests.resolveLive")(function* (input: {
     readonly threadId: ThreadId;
     readonly itemId: TurnItemId;
   }) {
@@ -109,6 +111,24 @@ const make = Effect.gen(function* () {
     const mcpApps: ProviderAdapter.ProviderAdapterV2McpApps | undefined = runtime.mcpApps;
     if (mcpApps === undefined) return yield* fail(input.threadId, "provider-unsupported");
     return { app, providerThread, mcpApps };
+  });
+
+  // fork: see FORK.md, "App views open in idle threads".
+  const resolve = Effect.fn("McpAppRequests.resolve")(function* (input: {
+    readonly threadId: ThreadId;
+    readonly itemId: TurnItemId;
+    readonly forCall?: boolean;
+  }) {
+    const live = yield* Effect.result(resolveLive(input));
+    if (live._tag === "Success") return live.success;
+    if (live.failure.reason !== "session-stopped" || input.forCall !== true) {
+      return yield* live.failure;
+    }
+    const { app, providerThreadId } = yield* resolveApp(input);
+    if (providerThreadId === undefined) return yield* live.failure;
+    const idle = yield* idleMcpApps.find({ threadId: input.threadId, providerThreadId });
+    if (idle === undefined) return yield* live.failure;
+    return { app, ...idle };
   });
 
   const findTool = Effect.fn("McpAppRequests.findTool")(function* (
@@ -135,7 +155,7 @@ const make = Effect.gen(function* () {
   });
 
   const callTool = Effect.fn("McpAppRequests.callTool")(function* (input: McpAppCallToolInput) {
-    const resolved = yield* resolve(input);
+    const resolved = yield* resolve({ ...input, forCall: true });
     // Enforce hidden-tool restrictions server-side; client checks cannot enforce the spec.
     const tool = yield* findTool(input.threadId, resolved, input.name);
     if (tool === undefined || !mcpAppToolCallableByApp(tool._meta)) {
@@ -154,7 +174,7 @@ const make = Effect.gen(function* () {
   const readResource = Effect.fn("McpAppRequests.readResource")(function* (
     input: McpAppReadResourceInput,
   ) {
-    const resolved = yield* resolve(input);
+    const resolved = yield* resolve({ ...input, forCall: true });
     return yield* resolved.mcpApps
       .readResource({
         providerThread: resolved.providerThread,
