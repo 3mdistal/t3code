@@ -576,6 +576,8 @@ export interface ProviderAdapterV2OpenSessionInput {
   readonly resumeFromSession?: OrchestrationV2ProviderSession;
   readonly initialNativeThreadId?: string;
   readonly initialProviderItemIdentityVersion?: 2;
+  /** fork: the session only answers `mcpApps`, on a process that never gets a prompt. See FORK.md. */
+  readonly idleMcpApps?: true;
 }
 
 export interface ProviderAdapterV2EnsureThreadInput {
@@ -957,6 +959,8 @@ export class ProviderAdapterV2 extends Context.Service<
       readonly text: string;
       readonly providerThreadId: ProviderThreadId;
     }) => Effect.Effect<boolean>;
+    /** fork: `openSession` takes `idleMcpApps`. See FORK.md. */
+    readonly servesIdleMcpApps?: true;
     readonly openSession: (
       input: ProviderAdapterV2OpenSessionInput,
     ) => Effect.Effect<ProviderAdapterV2SessionRuntime, ProviderAdapterV2Error, Scope.Scope>;

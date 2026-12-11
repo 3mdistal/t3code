@@ -287,7 +287,10 @@ export function McpAppFrame(props: {
       hostContext,
       callTool: async ({ name, arguments: args }) => {
         const { environmentId, input } = scope();
-        const info = await readLive().toolInfo({ environmentId, input: { ...input, name } });
+        const info = await readLive().toolInfo({
+          environmentId,
+          input: { ...input, name, forCall: true }, // fork: see FORK.md, "App views open in idle threads".
+        });
         requireCurrentDocument();
         if (info._tag !== "Success") throw commandFailure(info);
         if (!info.value.callable)

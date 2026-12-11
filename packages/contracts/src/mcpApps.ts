@@ -26,6 +26,8 @@ export type McpAppCallToolResult = typeof McpAppCallToolResult.Type;
 export const McpAppToolInfoInput = Schema.Struct({
   ...McpAppTarget,
   name: TrimmedNonEmptyString,
+  /** fork: the app is about to call the tool, so an idle thread's agent may start for it. See FORK.md. */
+  forCall: Schema.optionalKey(Schema.Boolean),
 });
 export type McpAppToolInfoInput = typeof McpAppToolInfoInput.Type;
 
