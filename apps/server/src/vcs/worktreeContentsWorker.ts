@@ -45,5 +45,23 @@ export function removeWorktreeContents(worktreePath: string) {
     }
     throw cause;
   }
-  fs.rmSync(aside, { recursive: true, force: true, maxRetries: 3 });
+  // fork: on Windows, Electron 44's recursive `rmSync` deletes nothing and throws nothing when the
+  // folder holds a junction, as pnpm's `node_modules` does, and fails on a read-only file, so this
+  // walks the tree itself. Links are unlinked, never entered. See FORK.md.
+  const removeTree = (folder: string) => {
+    for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+      const target = NodePath.join(folder, entry.name);
+      if (entry.isDirectory()) {
+        removeTree(target);
+        continue;
+      }
+      try {
+        fs.unlinkSync(target);
+      } catch {
+        fs.rmSync(target, { force: true, maxRetries: 3 });
+      }
+    }
+    fs.rmdirSync(folder);
+  };
+  removeTree(aside);
 }
