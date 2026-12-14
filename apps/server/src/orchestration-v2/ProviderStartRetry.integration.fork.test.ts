@@ -289,6 +289,7 @@ const catalog = Layer.succeed(ProviderPoolCatalog, {
     publishedProvider(CODEX, "Codex"),
   ]),
   markLimited: () => Effect.void,
+  recheck: () => Effect.void,
 });
 
 const awaitRunStatus = (threadId: ThreadId, status: "completed" | "failed") =>

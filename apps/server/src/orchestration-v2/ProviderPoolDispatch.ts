@@ -15,11 +15,15 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as FiberMap from "effect/FiberMap";
+import * as Option from "effect/Option";
 
 import * as ServerSettings from "../serverSettings.ts";
 import { ProviderPoolCatalog } from "./ProviderPoolCatalog.ts";
 import {
   limitCooldownUntilMs,
+  recheckablePoolMembers,
   routeModelSelection,
   unavailablePoolNotice,
   type RoutedSelection,
@@ -34,6 +38,9 @@ const resetTimeFormat = new Intl.DateTimeFormat("en-US", {
 });
 const formatResetTime = (ms: number) => resetTimeFormat.format(ms);
 
+/** A check answers in seconds; a CLI that hangs must not hold the thread's other commands. */
+const RECHECK_WAIT = "30 seconds";
+
 export interface PoolRoutingInput {
   readonly selection: ModelSelection;
   readonly current: { readonly instanceId: ProviderInstanceId; readonly busy: boolean } | null;
@@ -46,13 +53,22 @@ export interface PoolRoutingInput {
 export const makePoolRouting = Effect.gen(function* () {
   const poolCatalog = yield* ProviderPoolCatalog;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const rechecks = yield* FiberMap.make<ProviderInstanceId>();
+  const startRecheck = yield* FiberMap.runtime(rechecks)();
 
   /**
-   * Runs wherever a selection enters a thread, so everything downstream only
-   * ever sees a concrete member: run, thread, session, and adapter ids never
-   * carry a pool id.
+   * Turns that need an account checked at the same time share one check. It outlives a turn that
+   * stops waiting, because interrupting it can leave accounts half rebuilt after a PATH change.
    */
-  const resolveRouting = Effect.fn("Orchestrator.resolveRouting")(function* (
+  const recheck = (instanceId: ProviderInstanceId) =>
+    // Joining and starting are one step, so no turn can start a check between the two.
+    Effect.sync(() =>
+      Option.getOrElse(FiberMap.getUnsafe(rechecks, instanceId), () =>
+        startRecheck(instanceId, poolCatalog.recheck(instanceId)),
+      ),
+    ).pipe(Effect.flatMap(Fiber.await), Effect.timeoutOption(RECHECK_WAIT));
+
+  const routeOnPublishedHealth = Effect.fnUntraced(function* (
     input: PoolRoutingInput,
   ): Effect.fn.Return<RoutedSelection> {
     const providers = yield* poolCatalog.getPublishedProviders;
@@ -75,6 +91,33 @@ export const makePoolRouting = Effect.gen(function* () {
       ...(input.excluded === undefined ? {} : { excluded: input.excluded }),
       nowMs,
     });
+  });
+
+  /**
+   * Runs wherever a selection enters a thread, so everything downstream only
+   * ever sees a concrete member: run, thread, session, and adapter ids never
+   * carry a pool id. With no T3 window open nothing keeps the published health
+   * fresh, so a pool with no account free to start has its broken ones checked first.
+   */
+  const resolveRouting = Effect.fn("Orchestrator.resolveRouting")(function* (
+    input: PoolRoutingInput,
+  ): Effect.fn.Return<RoutedSelection> {
+    const routed = yield* routeOnPublishedHealth(input);
+    if (
+      routed.type === "unrouted" ||
+      (routed.type === "routed" && routed.decision.type === "member")
+    ) {
+      return routed;
+    }
+    const broken = recheckablePoolMembers({
+      members: routed.members,
+      settings: yield* serverSettings.getSettings.pipe(Effect.orDie),
+      projectId: input.projectId,
+      excluded: input.excluded ?? new Set(),
+    });
+    if (broken.length === 0) return routed;
+    yield* Effect.forEach(broken, recheck, { concurrency: "unbounded", discard: true });
+    return yield* routeOnPublishedHealth(input);
   });
 
   /** Null when the account is in no pool. */

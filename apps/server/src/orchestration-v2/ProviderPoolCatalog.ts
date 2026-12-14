@@ -11,10 +11,13 @@ export class ProviderPoolCatalog extends Context.Reference<{
     readonly instanceId: ProviderInstanceId;
     readonly until: IsoDateTime;
   }) => Effect.Effect<void>;
+  /** Checks one account now and publishes what it finds. */
+  readonly recheck: (instanceId: ProviderInstanceId) => Effect.Effect<void>;
 }>("t3/orchestration-v2/ProviderPoolCatalog", {
   defaultValue: () => ({
     getPublishedProviders: Effect.succeed([]),
     markLimited: () => Effect.void,
+    recheck: () => Effect.void,
   }),
 }) {}
 
@@ -23,5 +26,6 @@ export const layer = Layer.effect(
   Effect.map(ProviderRegistry.ProviderRegistry, (registry) => ({
     getPublishedProviders: registry.getPublishedProviders,
     markLimited: registry.markLimited,
+    recheck: (instanceId) => Effect.asVoid(registry.refreshInstance(instanceId)),
   })),
 );

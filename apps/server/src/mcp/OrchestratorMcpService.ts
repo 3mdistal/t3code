@@ -72,6 +72,7 @@ import {
   liveQuestionRequestIds,
   SECRET_REQUEST_UNSAVED_NOTE,
   hasAnyThreadTag, // fork: thread tags, see FORK.md.
+  providerPoolDriver, // fork: pools, see FORK.md.
 } from "@t3tools/contracts";
 import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -1925,6 +1926,11 @@ const make = Effect.gen(function* () {
                 .refreshInstance(instanceId)
                 .pipe(Effect.andThen(scanWorkspace(instanceId, input.cwd)))
           ).pipe(
+            // fork: a refresh answers with accounts alone, never the pool it was asked about. See FORK.md.
+            Effect.filterOrElse(
+              () => providerPoolDriver(instanceId) === null,
+              () => loadProviders,
+            ),
             Effect.flatMap((providers) =>
               resolveTarget({ ...input, providers: withWorkspaceModels(providers, input.cwd) }),
             ),
