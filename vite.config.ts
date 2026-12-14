@@ -5,6 +5,8 @@ import { remoteCacheUrl } from "./infra/task-cache/src/remoteCache.ts";
 import { cachedTestInclude, cachedTestTasks } from "./scripts/lib/cached-tests.ts";
 import { cliTestFiles } from "./scripts/lib/cli-test-files.ts";
 import legacyMockSoupAllowlist from "./oxlint-plugin-t3code/legacy-mock-soup-allowlist.json" with { type: "json" };
+// fork: the fork's tests from before the ban, see FORK.md.
+import forkMockSoupAllowlist from "./scripts/fork/mock-soup-allowlist.json" with { type: "json" };
 
 const TEST_EXCLUDE = [
   "**/.repos/**",
@@ -574,7 +576,7 @@ export default defineConfig({
           "**/*.{test,spec,story}.{ts,tsx,js,jsx,mts,cts,mjs,cjs}",
           "apps/server/src/orchestration-v2/story/**/*.{ts,tsx}",
         ],
-        excludeFiles: legacyMockSoupAllowlist,
+        excludeFiles: [...legacyMockSoupAllowlist, ...forkMockSoupAllowlist], // fork: see FORK.md.
         rules: { "t3code/no-mock-soup-in-tests": "error" },
       },
       {

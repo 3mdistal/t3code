@@ -1,0 +1,18 @@
+[
+  "apps/desktop/src/app/DesktopClerk.fork.test.ts",
+  "apps/server/src/mcp/OrchestratorMcpService.fork.test.ts",
+  "apps/server/src/mcp/heldRuns.fork.test.ts",
+  "apps/server/src/mcpApps/IdleMcpApps.fork.test.ts",
+  "apps/server/src/orchestration-v2/ClaudeWakeOwnership.fork.test.ts",
+  "apps/server/src/orchestration-v2/EffectWorker.fork.test.ts",
+  "apps/server/src/orchestration-v2/LimitsSweepKeepsOpens.fork.test.ts",
+  "apps/server/src/orchestration-v2/ProviderStartRetry.fork.test.ts",
+  "apps/server/src/orchestration-v2/RunFinalizationService.fork.test.ts",
+  "apps/server/src/peer/PeerAttention.fork.test.ts",
+  "apps/server/src/peer/RemoteAttention.fork.test.ts",
+  "apps/server/src/peer/RemoteDelegation.fork.test.ts",
+  "apps/server/src/scheduledTasks/ScheduledTaskService.fork.test.ts",
+  "apps/server/src/threadTags/threadTags.fork.test.ts",
+  "apps/web/src/browser/ServerBrowserSurface.fork.browser.test.tsx",
+  "apps/web/src/components/ThreadNotificationCoordinator.fork.test.ts"
+]
