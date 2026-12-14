@@ -76,6 +76,24 @@ models; skills come back unmarked, so visible, when time runs out.
 - Test: `apps/server/src/provider/codexSkillInvocability.fork.test.ts`, with the slow-disk cases on the test
   clock.
 
+### Deleting a worktree on Windows frees its disk space (`fork:`)
+
+Upstream v0.1.16 deletes a worktree's folder in a child process (#52154), so the delete no longer holds up the
+server's file reads, and moves the folder aside first, so a delete that fails partway puts everything back (#53508).
+That replaced the fork's delete worker, which this sync dropped. What's left is how the child deletes the folder it
+moved aside. On Windows the desktop app's server runs on Electron, and Electron 44's recursive `rmSync`, on the
+unpatched `original-fs` too, deletes nothing and throws nothing when the folder holds a junction, which pnpm's
+`node_modules` is full of. The worktree left the app's list but stayed on disk as `<worktree>.removing-XXXXXX`.
+Upstream v0.1.17 unlinks the moved links first and throws when the folder is still there (#56611). With the links
+gone, though, `rmSync` fails on a read-only file, as git's pack files are: on Electron 44.10.1, upstream's delete
+throws `EPERM` and leaves the `.removing-` folder (checked Dec 21, 2026). The fork walks the folder and deletes it
+entry by entry, after upstream's unlinking. Drop this patch once upstream's delete passes the check below.
+
+- `apps/server/src/vcs/worktreeContentsWorker.ts`: `removeTree` in place of the last `rmSync`.
+- Test: `apps/server/src/vcs/worktreeContentsWorker.fork.test.ts`. Node's own `rmSync` passes it, so check a change
+  on Windows with the installed app too: run `removeWorktreeContents` on a folder holding a junction and a
+  read-only file with `ELECTRON_RUN_AS_NODE=1 "T3 Code (Beta).exe"`, and look for a `.removing-` folder beside it.
+
 ### Session checks get their own database reader (`fork:`)
 
 Session and WebSocket-ticket verification reserve a separate, lazy read-only worker for their indexed session

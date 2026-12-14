@@ -52,6 +52,23 @@ export function removeWorktreeContents(worktreePath: string) {
   // A link into the worktree, such as a junction Next.js keeps in `.next`, now points nowhere.
   // Electron 44's rmSync on Windows returns without deleting anything from a tree that holds one.
   for (const link of movedLinks) fs.unlinkSync(link);
-  fs.rmSync(aside, { recursive: true, force: true, maxRetries: 3 });
+  // fork: with the links gone, Electron 44's recursive `rmSync` on Windows still fails on a
+  // read-only file, as git's pack files are, so this walks the tree itself. See FORK.md.
+  const removeTree = (folder: string) => {
+    for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+      const target = NodePath.join(folder, entry.name);
+      if (entry.isDirectory()) {
+        removeTree(target);
+        continue;
+      }
+      try {
+        fs.unlinkSync(target);
+      } catch {
+        fs.rmSync(target, { force: true, maxRetries: 3 });
+      }
+    }
+    fs.rmdirSync(folder);
+  };
+  removeTree(aside);
   if (fs.existsSync(aside)) throw new Error(`'${aside}' is still there after deleting it`);
 }
