@@ -28,7 +28,10 @@ headless, and agents may install and test freely on the Mac Mini.
   and settings only under new keys. Switching back to stock T3 is the rollback, so this is what keeps it safe.
 - Keep patches small and attach them at upstream's existing seams. Mark each changed upstream line with a `fork:`
   comment that points here.
-- Put fork-only tests in new `*.fork.test.ts` files or under `scripts/fork/`, so upstream never edits them.
+- Put fork-only tests in new `*.fork.test.ts` files or under `scripts/fork/`, so upstream never edits them. Upstream
+  bans `vi.mock`, `vi.doMock` and `Layer.mock` in new tests since v0.1.16 (#53201), so write new ones without them.
+  `scripts/fork/mock-soup-allowlist.json`, which `vite.config.ts` reads beside upstream's own list, exempts the
+  fork's tests from before that.
 - Never publish a release whose checks failed.
 
 ## Patches
