@@ -1722,6 +1722,46 @@ off in settings. A running session is always used first.
   Nothing is saved, so there's no migration, event type or setting.
 - Tests: `mcpApps/IdleMcpApps.fork.test.ts` runs requests through the real Claude adapter over a scripted process.
 
+### A broken account is checked again before a turn is refused (`pools:`)
+
+On Nov 10, 2026, Claude Code on the cloud machine moved itself to its native installer. Its file was gone for a
+moment, T3 checked the accounts in that moment, and all four Claude accounts were marked not installed. The file was
+back within minutes, but T3 checks accounts on its timer only while a T3 window is in use, so eight hours later every
+Claude turn there was still refused, pull request watches' wakes included, until T3 was restarted.
+
+Now the two things that waited for a person don't:
+
+- When every account in a pool is broken or out of usage, the broken ones are checked before a turn is refused or
+  sent to a limited account, then the pool picks again. This covers each way a turn picks an account: a new thread,
+  a message, a queued message and a move to another account after a limit. Broken means on, not tried already this
+  turn, and either in error, not installed or signed out. Turns that need an account checked at the same time share
+  one check. A turn waits 30 seconds at most, holding its own thread's other commands; the check itself carries on,
+  because stopping one partway can leave accounts half rebuilt after a PATH change, and the next turn joins it. A
+  pool whose accounts all work and are only out of usage isn't checked.
+- The timer also checks an account in error with no window in use, at the interval set for provider checks (five
+  minutes by default; 0 turns it off). It still waits while the background activity settings pause the computer, such
+  as when it's locked. It skips a signed-out account: signing in takes a person, and that check starts the whole CLI.
+  A provider that is on but was never installed is checked too, which costs one failed process start each time.
+
+Upstream rechecks an account before refusing a delegated task (#16219), but the recheck answers with accounts alone,
+so a task sent to a pool was refused even when its accounts had come back. It now reads the pool again too.
+
+Not covered: the timer doesn't reread PATH, so a CLI that moved to a folder T3 didn't start with waits for the check
+before a refusal, or a refresh in Settings. A delegated task that names a provider and no account isn't rechecked, as
+upstream. One that names an account in a pool, or inherits it from its parent thread, is refused while that account is
+broken, even if another account in the pool works.
+
+- `apps/server/src/orchestration-v2/`: `ProviderPoolDispatch.ts` checks and picks again, `recheckablePoolMembers` in
+  `ProviderPoolRouting.ts` says which accounts, and `ProviderPoolCatalog.ts` adds `recheck`. `ProviderPoolFailover.ts`
+  reads the pool again after a failover, so a run no account could take waits for the earliest reset a check found.
+- `packages/provider-core/src/server/managedProvider.ts`: `shouldRefreshOnInterval`. `ProviderHost.ts` there adds the
+  optional `shouldRunHostWork`, which `apps/server/src/provider/ProviderHostLive.ts` fills.
+- `apps/server/src/mcp/OrchestratorMcpService.ts`: `resolveTargetRechecking` reads the pool after the recheck.
+- There's no migration, event type or setting.
+- Tests: `ProviderPoolDispatch.fork.test.ts`, the timer cases in `managedProvider.fork.test.ts`, the recheck and
+  reset cases in `ProviderPoolFailover.integration.fork.test.ts`, `recheckablePoolMembers` in
+  `ProviderPoolRouting.fork.test.ts`, and the delegation case in `OrchestratorMcpService.fork.test.ts`.
+
 ## Dropped patches
 
 A sync drops a patch once upstream does the same thing, and cuts one down to what upstream still doesn't do. A

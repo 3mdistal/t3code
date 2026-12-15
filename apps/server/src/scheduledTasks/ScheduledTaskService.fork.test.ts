@@ -67,6 +67,7 @@ it.effect("saves a task that names a pool on the pool's first account", () =>
           Layer.succeed(ProviderPoolCatalog)({
             getPublishedProviders: Effect.succeed(providers),
             markLimited: () => Effect.void,
+            recheck: () => Effect.void,
           }),
           NodeCrypto.layer,
           ManagedPolicy.layerTest(),

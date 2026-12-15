@@ -277,6 +277,23 @@ export function poolMemberHealth(input: {
   });
 }
 
+/** Accounts a turn could use if a fresh check found them working. */
+export const recheckablePoolMembers = (
+  input: Omit<Parameters<typeof poolMemberHealth>[0], "nowMs"> & {
+    readonly excluded: ReadonlySet<ProviderInstanceId>;
+  },
+): ReadonlyArray<ProviderInstanceId> =>
+  input.members
+    .filter(
+      (member) =>
+        member.enabled &&
+        isProviderAvailable(member) &&
+        !isMemberHealthy(member) &&
+        !input.excluded.has(member.instanceId) &&
+        resolveProjectProviderInstanceEnabled(input.settings, input.projectId, member.instanceId),
+    )
+    .map((member) => member.instanceId);
+
 /** Names what each account of a pool with nowhere left to go is waiting on. */
 export function unavailablePoolNotice(
   input: Parameters<typeof poolMemberHealth>[0] & {
@@ -330,6 +347,7 @@ export type RoutedSelection =
       /** `instanceId` is always a concrete member. */
       readonly selection: ModelSelection;
       readonly pool: ServerProvider;
+      readonly members: ReadonlyArray<ServerProvider>;
       readonly decision: Exclude<PoolRoutingDecision, { readonly type: "no_eligible_member" }>;
     }
   | {
@@ -386,6 +404,7 @@ export function routeModelSelection(input: {
     type: "routed",
     selection: { ...input.selection, instanceId: decision.instanceId },
     pool: owner.pool,
+    members: owner.members,
     decision,
   };
 }

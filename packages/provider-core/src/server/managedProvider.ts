@@ -700,7 +700,12 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       host.shouldRunBackgroundWork({ type: "provider-status" }),
       host.shouldRunBackgroundWork({ type: "provider-status", instanceId }),
     ]);
-    return genericDemand || instanceDemand;
+    if (genericDemand || instanceDemand) return true;
+    // fork: a CLI that failed its check while updating itself must recover with no T3 window open.
+    // Signing in takes a person, and that check starts the whole CLI, so it waits. See FORK.md.
+    return state.snapshot.status === "error" && state.snapshot.auth.status !== "unauthenticated"
+      ? yield* host.shouldRunHostWork ?? Effect.succeed(false)
+      : false;
   });
 
   const getRefreshInterval =
