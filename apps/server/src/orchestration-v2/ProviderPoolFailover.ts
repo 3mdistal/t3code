@@ -117,10 +117,15 @@ const make = Effect.gen(function* () {
       Effect.tapError(logSkipped),
       Effect.orElseSucceed(() => null),
     );
-    if (records === null || settings === null) return asToday;
+    // Failing over may have found a broken account working again, so the pool is read once more.
+    const current = yield* catalog.getPublishedProviders.pipe(
+      Effect.map((providers) => findProviderPool(providers, input.providerInstanceId)),
+      Effect.catchCause((cause) => logSkipped(cause).pipe(Effect.as(null))),
+    );
+    if (records === null || settings === null || current === null) return asToday;
     const earliest = earliestPoolResetAtMs(
       poolMemberHealth({
-        members: owner.members,
+        members: current.members,
         settings,
         projectId: records.thread.projectId,
         nowMs,

@@ -24,6 +24,7 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { withProviderPools } from "../provider/providerPoolSnapshot.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -93,7 +94,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           instanceIds.includes(instanceId)
             ? Effect.succeed({
                 instanceId,
-              } as unknown as ProviderAdapter.ProviderAdapterV2["Service"])
+              } as unknown as ProviderAdapter.ProviderAdapter["Service"])
             : Effect.fail(
                 new ProviderAdapterRegistry.ProviderAdapterRegistryLookupError({ instanceId }),
               ),
@@ -249,6 +250,94 @@ describe("OrchestratorMcpService provider resolution", () => {
       }),
   );
 
+  it.effect("delegates to a pool whose accounts work again once rechecked", () =>
+    Effect.gen(function* () {
+      const codex = ProviderDriverKind.make("codex");
+      const workInstanceId = ProviderInstanceId.make("codex_work");
+      const poolInstanceId = ProviderInstanceId.make("pool_codex");
+      const account = (instanceId: ProviderInstanceId, installed: boolean): ServerProvider => ({
+        ...providerSnapshot({ instanceId, driver: codex, model: "gpt-5.4" }),
+        installed,
+        status: installed ? "ready" : "error",
+      });
+      const accounts = yield* Ref.make([
+        account(codexInstanceId, false),
+        account(workInstanceId, false),
+      ]);
+      const commands: Array<unknown> = [];
+      const task = {
+        id: taskId,
+        threadId: parentThreadId,
+        origin: "app_owned",
+        childThreadId,
+        providerInstanceId: workInstanceId,
+        model: "gpt-5.4",
+        status: "running",
+        result: null,
+      };
+      const layerDependencies = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          hasReceipt: () => Effect.succeed(false),
+          assertProviderInstanceEnabled: () => Effect.void,
+          getThreadRecords: (threadId) =>
+            Effect.succeed(
+              threadId === parentThreadId
+                ? parentProjection(commands.length > 0 ? [task] : [])
+                : childProjection,
+            ),
+          dispatch: (command) =>
+            Effect.sync(() => {
+              commands.push(command);
+              return {
+                sequence: 1,
+                storedEvents: [{ event: { type: "subagent.updated", payload: task } }],
+              } as never;
+            }),
+        }),
+        ServerSettings.layerTest(),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getPublishedProviders: Ref.get(accounts).pipe(
+            Effect.map((providers) =>
+              withProviderPools({
+                providers,
+                providerPools: {
+                  [codex]: { enabled: true, memberInstanceIds: [codexInstanceId, workInstanceId] },
+                },
+              }),
+            ),
+          ),
+          // As in the registry, a refresh answers with the accounts alone.
+          refreshInstance: () =>
+            Ref.updateAndGet(accounts, () => [
+              account(codexInstanceId, true),
+              account(workInstanceId, true),
+            ]),
+        }),
+        adapterRegistryLayer([codexInstanceId, workInstanceId]),
+        Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+      );
+
+      const result = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+        Effect.flatMap((service) =>
+          service.delegateTask(scope, {
+            task: "Summarize the diff.",
+            target: { providerInstanceId: poolInstanceId },
+            mode: "async",
+            clientRequestId: "delegate-pool-recheck",
+          }),
+        ),
+        Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))),
+      );
+      assert.equal(result.status, "running");
+      assert.lengthOf(commands, 1);
+    }),
+  );
+
   it.effect("a local worktree task starts from this thread's commit and refuses baseRef", () =>
     Effect.gen(function* () {
       const dispatched = yield* Ref.make<ReadonlyArray<unknown>>([]);
@@ -379,6 +468,7 @@ describe("OrchestratorMcpService scheduled task list", () => {
         schedule: { type: "fixed_time", timeOfDay: "20:00", weekdays: [0] },
         projectId,
         threadId: null,
+        sendMode: "queue",
         workspaceStrategy: { type: "root" },
         modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
         runtimeMode: "full-access",

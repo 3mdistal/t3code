@@ -60,8 +60,9 @@ Dec 16", turns it into a warning five days before, and shows the account as not
 authenticated once it has ended. Sign in again with the account's own config
 directory, such as `CLAUDE_CONFIG_DIR=~/.claude_personal claude auth login`. When
 no account in a pool can take a turn, whether the turn is starting or its account
-just hit a limit, T3 names the accounts that need signing in, the ones turned off
-for the project, and when each limited account resets.
+just hit a limit, T3 first checks the accounts that weren't working. If none works
+now, it names the accounts that need signing in, the ones turned off for the
+project, and when each limited account resets.
 
 ## Compact long conversations
 

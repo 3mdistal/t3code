@@ -14,6 +14,7 @@ import {
   choosePoolMember,
   earliestPoolResetAtMs,
   poolMemberHealth,
+  recheckablePoolMembers,
   rendezvousScore,
   routeModelSelection,
   unavailablePoolNotice,
@@ -769,6 +770,37 @@ describe("routeModelSelection", () => {
     assert.equal(
       notice,
       "Every account in the Claude pool is unavailable. Off for this project: Project. Needs sign-in: Mac, Work. Limited: Apple until +90m. Already tried this turn: Tried. Unavailable: Off.",
+    );
+  });
+
+  it("rechecks only the accounts a fresh check could make usable", () => {
+    const broken = { installed: false, status: "error", auth: { status: "unknown" } } as const;
+    assert.deepEqual(
+      recheckablePoolMembers({
+        members: [
+          stamped("missing", broken),
+          stamped("signed_out", { auth: { status: "unauthenticated" } }),
+          stamped("limited", { limitedUntil: DateTime.formatIso(DateTime.makeUnsafe(later(30))) }),
+          stamped("off", { ...broken, enabled: false }),
+          stamped("tried", broken),
+          stamped("project_off", broken),
+        ],
+        settings: {
+          ...settings,
+          providerInstances: Object.fromEntries(
+            ["missing", "signed_out", "limited", "off", "tried", "project_off"].map((name) => [
+              id(name),
+              { driver: claude, enabled: true, config: {} },
+            ]),
+          ),
+          projectSettingsOverrides: {
+            [projectId]: { providerInstances: { [id("project_off")]: { enabled: false } } },
+          },
+        },
+        projectId,
+        excluded: new Set([id("tried")]),
+      }),
+      [id("missing"), id("signed_out")],
     );
   });
 

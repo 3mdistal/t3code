@@ -45,6 +45,8 @@ export class ProviderHost extends Context.Service<
       readonly subscribe: Effect.Effect<Stream.Stream<ServerSettings>, never, Scope.Scope>;
     };
     readonly shouldRunBackgroundWork: (scope: BackgroundScope) => Effect.Effect<boolean>;
+    /** fork: host power and lock state only, for checks no client asks for; see FORK.md. */
+    readonly shouldRunHostWork?: Effect.Effect<boolean>;
     /** Completes once server startup finishes; first provider checks wait for it. */
     readonly awaitServerReady?: Effect.Effect<void>;
     /** Whether another server is running on this base directory, sharing its tools and caches. */

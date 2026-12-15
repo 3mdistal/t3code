@@ -30,15 +30,15 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 
 import {
   ClaudeAgentSdkQueryRunnerError,
-  ClaudeProviderCapabilitiesV2,
-} from "./Adapters/ClaudeAdapterV2.ts";
-import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+  ClaudeProviderCapabilities,
+} from "./Adapters/ClaudeAdapter.ts";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import { ProviderPoolCatalog } from "./ProviderPoolCatalog.ts";
-import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ModelManifest from "../provider/ModelManifest.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 
@@ -72,7 +72,7 @@ function makeAdapter(
   driverName: "claudeAgent" | "codex",
   capabilities: OrchestrationV2ProviderCapabilities,
   script: Ref.Ref<Script>,
-): ProviderAdapter.ProviderAdapterV2["Service"] {
+): ProviderAdapter.ProviderAdapter["Service"] {
   const driver = ProviderDriverKind.make(driverName);
   const instanceId = ProviderInstanceId.make(driverName);
   const claude = driverName === "claudeAgent";
@@ -83,7 +83,7 @@ function makeAdapter(
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
     openSession: (sessionInput) =>
       Effect.gen(function* () {
-        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
         const now = yield* DateTime.now;
         const providerSession: OrchestrationV2ProviderSession = {
           id: sessionInput.providerSessionId,
@@ -133,7 +133,7 @@ function makeAdapter(
           resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
           ...(claude
             ? {
-                injectHistory: (history: ProviderAdapter.ProviderAdapterV2HistoricalContext) =>
+                injectHistory: (history: ProviderAdapter.ProviderAdapterHistoricalContext) =>
                   Effect.gen(function* () {
                     const { failInjections } = yield* Ref.getAndUpdate(script, (current) => ({
                       ...current,
@@ -230,7 +230,7 @@ function makeAdapter(
 }
 
 const makeInstance = (
-  adapter: ProviderAdapter.ProviderAdapterV2["Service"],
+  adapter: ProviderAdapter.ProviderAdapter["Service"],
   displayName: string,
 ): ProviderInstance => ({
   instanceId: adapter.instanceId,
@@ -249,8 +249,8 @@ const makeInstance = (
 
 const makeRegistry = (script: Ref.Ref<Script>) => {
   const instances = [
-    makeInstance(makeAdapter("claudeAgent", ClaudeProviderCapabilitiesV2, script), "Claude"),
-    makeInstance(makeAdapter("codex", CodexProviderCapabilitiesV2, script), "Codex"),
+    makeInstance(makeAdapter("claudeAgent", ClaudeProviderCapabilities, script), "Claude"),
+    makeInstance(makeAdapter("codex", CodexProviderCapabilities, script), "Codex"),
   ];
   return ProviderAdapterRegistry.layerFromProviderInstanceRegistry.pipe(
     Layer.provide(ModelManifest.layerTest),
@@ -289,6 +289,7 @@ const catalog = Layer.succeed(ProviderPoolCatalog, {
     publishedProvider(CODEX, "Codex"),
   ]),
   markLimited: () => Effect.void,
+  recheck: () => Effect.void,
 });
 
 const awaitRunStatus = (threadId: ThreadId, status: "completed" | "failed") =>
