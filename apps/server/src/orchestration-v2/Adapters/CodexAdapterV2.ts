@@ -1,4 +1,4 @@
-import { AstraPolicy, astraCodexArgs } from "../../provider/AstraPolicy.ts"; // fork: see FORK.md.
+import { AstraPolicy, astraCodexArgs, astraQuotaRefusal } from "../../provider/AstraPolicy.ts"; // fork: see FORK.md.
 import { pipe } from "effect/Function";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { brokenRuntimeError } from "../../provider/providerCompatibility.ts";
@@ -491,6 +491,7 @@ function toProtocolError(
 const CODEX_THREAD_IN_USE_MESSAGE =
   "This conversation is open in another Codex client, such as the Codex app, the Codex CLI, or an IDE extension. Codex lets one client write to a conversation at a time. Quit that client, then send your message again.";
 
+const isSteerDeclined = Schema.is(ProviderAdapter.ProviderAdapterSteerDeclinedError); // fork: see FORK.md.
 const isCodexAppServerRequestError = Schema.is(CodexErrors.CodexAppServerRequestError);
 
 // Codex holds a per-thread writer lock for as long as a thread stays loaded in
@@ -1042,6 +1043,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
     readonly browserToolsAvailable?: boolean;
     readonly deviceToolsAvailable?: boolean;
     readonly subscriptionSharing?: boolean;
+    readonly nativeSubagents?: boolean; // fork: see FORK.md.
     readonly appContext?: ProviderAdapter.ProviderAdapterV2TurnInput["appContext"];
     /** Set only for a model that offers Cyber Access; custom models never do. */
     readonly cyberAccess?: { readonly defaultProgram: string | undefined } | undefined;
@@ -1088,7 +1090,8 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
             {
               browser: input.browserToolsAvailable ?? true,
               device: input.deviceToolsAvailable ?? false,
-              nativeSubagents: input.subscriptionSharing !== true,
+              nativeSubagents:
+                input.subscriptionSharing !== true && input.nativeSubagents !== false,
             },
           )
         : undefined;
@@ -2349,7 +2352,7 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
   { instanceId, environment, enabled, config }: ProviderAdapterDriverCreateInput<CodexSettings>,
   hooks: Pick<
     CodexAdapterV2Options,
-    "onUsageLimits" | "resolveRuntime" | "compatibility" | "models"
+    "onUsageLimits" | "resolveRuntime" | "compatibility" | "models" | "quotaSnapshot"
   > = {},
 ) {
   const clientFactory = yield* CodexAppServerClientFactory;
@@ -2408,6 +2411,7 @@ export interface CodexAdapterV2Options {
   readonly environment: NodeJS.ProcessEnv;
   readonly clientFactory: CodexAppServerClientFactoryShape;
   readonly onUsageLimits?: ManagedServerProvider["applyUsageLimits"];
+  readonly quotaSnapshot?: Effect.Effect<Parameters<typeof astraQuotaRefusal>[0]>; // fork: see FORK.md.
   /** The provider's published models, read per turn for catalog defaults. */
   readonly models?: Effect.Effect<ReadonlyArray<ServerProviderModel>>;
   readonly resolveRuntime?: Effect.Effect<CodexEffectiveRuntime, ProviderSetupError, Scope.Scope>;
@@ -2488,6 +2492,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           environment: resolvedRuntime?.environment ?? adapterOptions.environment,
         });
         const astra = yield* AstraPolicy; // fork: see FORK.md.
+        // Session preparation and waiting for earlier turns can outlive admission.
+        const quotaRefusal = Effect.gen(function* () {
+          const snapshot = adapterOptions.quotaSnapshot ? yield* adapterOptions.quotaSnapshot : {};
+          return astraQuotaRefusal(snapshot, DateTime.toEpochMillis(yield* DateTime.now));
+        });
         const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
         const codexZone = codexTimeZone(resolvedRuntime?.environment ?? adapterOptions.environment);
         const additionalContextByThread = yield* Ref.make(
@@ -8963,6 +8972,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               browserToolsAvailable: mcpSession?.browserToolsAvailable ?? true,
               deviceToolsAvailable: mcpSession?.capabilities?.has("device") ?? false,
               subscriptionSharing: adapterOptions.resolveRuntime !== undefined,
+              nativeSubagents: !astra, // fork: see FORK.md.
               ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
               ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),
               // fork: full access can review flagged commands.
@@ -9040,6 +9050,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       withRestartGoalContext(turnInput.message, activeGoal),
                       turnInput.modelSelection.model,
                     );
+            }
+            if (astra) {
+              const refusal = yield* quotaRefusal;
+              if (refusal) return yield* toProtocolError(refusal);
             }
             pendingTurn.hasPrompt = input.length > 0;
             pendingTurn.startSent = true;
@@ -9737,6 +9751,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           ),
           compactThread: Effect.fn("CodexAdapterV2.compactThread")(
             function* (turnInput) {
+              if (astra) {
+                const refusal = yield* quotaRefusal;
+                if (refusal) return yield* toProtocolError(refusal);
+              }
               const threadId = yield* getNativeThreadId(turnInput.providerThread);
               yield* Ref.update(pendingRootTurns, (current) =>
                 new Map(current).set(threadId, { turnInput }),
@@ -9903,6 +9921,20 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 );
               }
 
+              // fork: turn/steer cannot select a model. A reroute can also arrive during input preparation.
+              const currentTurn = activeTurn;
+              const refuseSteer = () =>
+                astra &&
+                (!modelSelectionsEqual(astra, currentTurn.input.modelSelection) ||
+                  (reroutedTurnModels.get(currentTurn.nativeTurnId) ??
+                    currentTurn.input.modelSelection.model) !== astra.model);
+              const declined = () =>
+                new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                  driver: CODEX_PROVIDER,
+                  providerThreadId: turnInput.providerThread.id,
+                  providerTurnId: turnInput.providerTurnId,
+                });
+              if (refuseSteer()) return yield* declined();
               yield* applyServiceTier(threadId, turnInput.modelSelection);
               const codexInput = yield* toCodexInput(
                 turnInput.message,
@@ -9928,10 +9960,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               } satisfies CodexSteerUpdate;
               pendingSteers.set(clientUserMessageId, pendingSteer);
               yield* emitProviderEvent(pendingSteer);
-              yield* client
-                .request("turn/steer", {
+              yield* Effect.gen(function* () {
+                if ((astra && (yield* quotaRefusal)) || refuseSteer()) return yield* declined();
+                yield* client.request("turn/steer", {
                   clientUserMessageId,
-                  expectedTurnId: activeTurn.nativeTurnId,
+                  expectedTurnId: currentTurn.nativeTurnId,
                   input: [
                     ...unsentNotes.map((entry) => ({
                       type: "text" as const,
@@ -9940,15 +9973,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     ...codexInput,
                   ],
                   threadId,
-                })
-                .pipe(
-                  // A steer Codex did not take is not waiting to be read; the caller handles the failure.
-                  Effect.onError(() =>
-                    pendingSteers.delete(clientUserMessageId)
-                      ? emitProviderEvent({ ...pendingSteer, status: "completed" })
-                      : Effect.void,
-                  ),
-                );
+                });
+              }).pipe(
+                // A steer Codex did not take is not waiting to be read; the caller handles the failure.
+                Effect.onError(() =>
+                  pendingSteers.delete(clientUserMessageId)
+                    ? emitProviderEvent({ ...pendingSteer, status: "completed" })
+                    : Effect.void,
+                ),
+              );
               if (unsentNotes.length > 0) {
                 yield* Ref.update(additionalContextByThread, (current) => {
                   const next = new Map(current);
@@ -9967,14 +10000,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             },
             (effect, turnInput) =>
               effect.pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderAdapter.ProviderAdapterSteerRunError({
-                      driver: CODEX_PROVIDER,
-                      providerThreadId: turnInput.providerThread.id,
-                      providerTurnId: turnInput.providerTurnId,
-                      cause,
-                    }),
+                Effect.mapError((cause) =>
+                  isSteerDeclined(cause)
+                    ? cause
+                    : new ProviderAdapter.ProviderAdapterSteerRunError({
+                        driver: CODEX_PROVIDER,
+                        providerThreadId: turnInput.providerThread.id,
+                        providerTurnId: turnInput.providerTurnId,
+                        cause,
+                      }),
                 ),
               ),
           ),

@@ -124,6 +124,8 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   readonly initialSnapshot: (settings: Settings) => Effect.Effect<ServerProvider>;
   readonly checkProvider: Effect.Effect<ServerProvider, ServerSettingsError>;
   readonly checkUsageLimits?: Effect.Effect<UsageLimitsProbeResult>;
+  /** fork: dispatch needs the latest probe result even when a previous one succeeded. See FORK.md. */
+  readonly requireCurrentUsage?: boolean;
   /** While usage reads probeFailed, the interval reruns only `checkUsageLimits`, not the full check. */
   readonly recoverUsageOnInterval?: boolean;
   readonly invalidateUsageCache?: Effect.Effect<void>;
@@ -156,6 +158,10 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   const host = yield* ProviderHost.ProviderHost;
   const refreshSemaphore = yield* Semaphore.make(1);
   const usageRefreshSemaphore = yield* Semaphore.make(1);
+  // fork: a failed or empty probe must invalidate any cached allowance. See FORK.md.
+  const unreadableUsage = (usage: ServerProvider["usageLimits"]) =>
+    input.requireCurrentUsage &&
+    (!usage || usage.unavailable || usage.needsUsageAccess || usage.windows.length === 0);
   const usageRefreshQueued = yield* Ref.make<symbol | null>(null);
   const changesPubSub = yield* Effect.acquireRelease(
     PubSub.unbounded<ServerProvider>(),
@@ -343,12 +349,13 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
 
     // A probe without usage must not erase a report published while its I/O was in flight.
     const usageBeforeProbe = (yield* Ref.get(snapshotStateRef)).snapshot.usageLimits;
+    const deferFailure = !input.requireCurrentUsage && options?.deferFailure === true; // fork: see FORK.md.
     const probedSnapshot = yield* input.checkProvider.pipe(
-      Effect.provideService(DeferringFailedCheck, options?.deferFailure === true),
+      Effect.provideService(DeferringFailedCheck, deferFailure),
     );
     // One failed periodic check over a ready provider is often transient; recheck before showing it.
     if (
-      options?.deferFailure === true &&
+      deferFailure &&
       probedSnapshot.status === "error" &&
       probedSnapshot.auth.status !== "unauthenticated"
     ) {
@@ -376,15 +383,16 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
             differs(probedSnapshot.auth.email?.toLowerCase(), previous.email?.toLowerCase()) ||
             (probedSnapshot.auth.workspaceId !== undefined &&
               probedSnapshot.auth.workspaceId !== previous.workspaceId);
-          const usageLimits = switchedAccount
-            ? probedSnapshot.usageLimits
-            : probedSnapshot.usageLimits === undefined &&
-                state.snapshot.usageLimits !== usageBeforeProbe
-              ? state.snapshot.usageLimits
-              : resolveUsageLimitsAfterProbe({
-                  published: state.snapshot.usageLimits,
-                  probed: probedSnapshot.usageLimits,
-                });
+          const usageLimits =
+            switchedAccount || unreadableUsage(probedSnapshot.usageLimits)
+              ? probedSnapshot.usageLimits
+              : probedSnapshot.usageLimits === undefined &&
+                  state.snapshot.usageLimits !== usageBeforeProbe
+                ? state.snapshot.usageLimits
+                : resolveUsageLimitsAfterProbe({
+                    published: state.snapshot.usageLimits,
+                    probed: probedSnapshot.usageLimits,
+                  });
           const workspaceId =
             usageLimits === probedSnapshot.usageLimits
               ? undefined
@@ -459,7 +467,15 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
             : { checkedAt: update.checkedAt, windows: [], needsUsageAccess: true as const }
           : complete
             ? makeUsageLimits(update)
-            : applyUsageLimitsUpdate({ previous, update, checkedAt: update.checkedAt });
+            : // fork: a partial tick cannot establish or renew a full quota reading. See FORK.md.
+              unreadableUsage(previous)
+              ? previous
+              : applyUsageLimitsUpdate({
+                  previous,
+                  update,
+                  checkedAt:
+                    input.requireCurrentUsage && previous ? previous.checkedAt : update.checkedAt,
+                });
         const { auth } = state.snapshot;
         const label = update.windows.length > 0 ? update.authLabel : undefined;
         const relabel =
@@ -557,7 +573,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     const { usageLimits: probed, auth: probedAuth } = unpackUsageLimitsProbe(
       yield* checkUsageLimits,
     );
-    if (probed === undefined) return;
+    if (probed === undefined && !input.requireCurrentUsage) return;
     const next = yield* Ref.modify(snapshotStateRef, (state) => {
       if (!state.snapshot.enabled || state.snapshot.auth.status === "unauthenticated") {
         return [null, state] as const;
@@ -572,12 +588,13 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
         probedAuth !== undefined &&
         (differs(probedAuth.email?.toLowerCase(), state.snapshot.auth.email?.toLowerCase()) ||
           differs(probedAuth.workspaceId, state.snapshot.auth.workspaceId));
-      const usageLimits = probedSwitched
-        ? probed
-        : resolveUsageLimitsAfterProbe({
-            published: state.snapshot.usageLimits,
-            probed,
-          });
+      const usageLimits =
+        probedSwitched || unreadableUsage(probed)
+          ? probed
+          : resolveUsageLimitsAfterProbe({
+              published: state.snapshot.usageLimits,
+              probed,
+            });
       const baseAuth = state.snapshot.auth;
       let nextAuth = baseAuth;
       if (probedSwitched && probedAuth) {

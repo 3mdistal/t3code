@@ -176,6 +176,7 @@ export const makeLimitsAdmission = Effect.gen(function* () {
   /** A run whose workspace is ready, which would start now. A held one goes to the queue instead. */
   const holdPreparedRun = Effect.fn("LimitsAdmission.holdPreparedRun")(function* <E>(input: {
     readonly projection: Projection;
+    readonly quotaHold: string | undefined;
     readonly run: OrchestrationV2Run;
     readonly ordinal: Effect.Effect<number, E>;
   }) {
@@ -184,9 +185,10 @@ export const makeLimitsAdmission = Effect.gen(function* () {
       .getRunMessage(projection.thread.id, run.id)
       .pipe(Effect.orElseSucceed(() => undefined));
     const notice =
-      message === undefined
+      input.quotaHold ??
+      (message === undefined
         ? undefined
-        : yield* admit(projection.thread, message, DateTime.toEpochMillis(message.createdAt));
+        : yield* admit(projection.thread, message, DateTime.toEpochMillis(message.createdAt)));
     if (notice === undefined) return undefined;
     return yield* hold(
       run,

@@ -69,20 +69,31 @@ Verify the server log says `Astra dispatch policy enabled` with the intended ID 
 To roll back, remove the variable from that launcher and restart after work drains. No data migration is needed.
 Existing project settings, schedules and history stay intact. A thread can remember its new selection after use.
 
-[The policy](apps/server/src/provider/AstraPolicy.ts) overrides even explicit picks. A saved selection, MCP
-target or scheduled message can look exactly like a person's choice. There is no trusted per-step exception
-in this patch. Keep the policy on for automation. A helper or launch may still fail earlier in caller validation.
-The orchestrator uses normal provider handoffs, command receipts and permission checks. Queued work holds when
-unavailable. A blocked start fails visibly, including stale prepared attempts. Check the thread before retrying,
-then resume the held queue or send a new message once availability returns. No automatic account substitution.
-Availability uses published health and known limits, so the provider can still reject a request.
+[The policy](apps/server/src/provider/AstraPolicy.ts) overrides even explicit picks. Native imports retain the
+original driver, account and native ID. The first dispatch plans a handoff to the pinned account using the thread's
+stored history. A provider reroute of an already running turn is outside T3's control. T3 declines further steers
+to a different model and queues their messages as follow-ups.
 
-Codex gets High and Standard (`default`). Subscription sharing omits the tier as required by that transport.
-The server disables native child spawning, low-effort prompt suggestions and adapter-local retries that bypass
-admission. Delegate through T3 instead. T3 text helpers also use the pin. This governs T3 dispatch, not independent
-CLIs, external workflow scripts, or provider-internal processing. The fork tests in
-[pool dispatch](apps/server/src/orchestration-v2/ProviderPoolFailover.integration.fork.test.ts) and
-[text generation](apps/server/src/textGeneration/AstraPolicy.fork.test.ts) use simulated providers.
+**No one-command exception is enabled.** The WebSocket authenticates a session and stamps client commands as
+user input. That session can also submit programmatic commands. Neither this stamp, an outside app's typed-input
+marker, prompt text nor a model preference proves deliberate approval. An exception needs a trusted confirmation
+from the person bound to the exact environment, thread, command, content and target settings. The server would
+need to verify and consume it once, without granting the next message, a child or a schedule the same exception.
+
+Use a Codex CLI subscription login that reports usage. ChatGPT subscription sharing currently reports no readable
+quota and stays blocked. The pinned account needs a successful reading less than five minutes old with a primary
+allowance and future resets. Any applicable full window, failed read or unknown capacity holds dispatch. Refresh
+usage after a reset or a long idle period, then choose Resume or Send now. Pending messages stay queued. Helpers
+cannot queue, and a refusal after preparation or during a context transfer can still fail visibly. Check the
+thread before retrying. Another process can spend quota between the last published reading and a provider call.
+
+Codex gets High and Standard (`default`). T3 disables native child spawning, low-effort prompt suggestions and
+adapter-local retries that bypass admission. Use T3 delegation. Text helpers use the same pin. Independent CLIs,
+external workflow scripts and provider-internal processing are outside T3 dispatch. Simulated tests cover
+[pool dispatch](apps/server/src/orchestration-v2/ProviderPoolFailover.integration.fork.test.ts),
+[Codex steering](apps/server/src/orchestration-v2/Adapters/CodexReviewedFullAccess.fork.test.ts),
+[usage refresh](packages/provider-core/src/server/managedProvider.fork.test.ts) and
+[text generation](apps/server/src/textGeneration/AstraPolicy.fork.test.ts).
 
 ### Claude prompts end when their callback is superseded (`fork:`)
 

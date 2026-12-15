@@ -9,6 +9,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as ServerConfig from "../config.ts";
 import { AstraPolicy, astraSelection } from "../provider/AstraPolicy.ts";
+import { codexRateLimitsToLimits } from "../provider/codexUsageLimits.ts";
 import { makeCodexTextGeneration } from "./CodexTextGeneration.ts";
 
 const decodeSettings = Schema.decodeEffect(CodexSettings);
@@ -37,11 +38,22 @@ it.effect(
       });
       const selection = astraSelection(ProviderInstanceId.make("codex"));
       const slug = yield* Ref.make(selection.model);
+      const quota = yield* Ref.make(
+        codexRateLimitsToLimits({
+          checkedAt: "1970-01-01T00:00:00.000Z",
+          snapshot: {
+            limitId: "codex",
+            primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 18000 },
+            secondary: { usedPercent: 34, windowDurationMins: 10080, resetsAt: 604800 },
+          },
+        }),
+      );
       const service = yield* makeCodexTextGeneration(
         yield* decodeSettings({ binaryPath }),
         undefined,
-        Ref.get(slug).pipe(
-          Effect.map((model) => ({
+        Effect.all([Ref.get(slug), Ref.get(quota)]).pipe(
+          Effect.map(([model, usageLimits]) => ({
+            usageLimits,
             version: "0.177.3",
             models: [
               { slug: model, name: model, isCustom: false, isDefault: true, capabilities: null },
@@ -55,6 +67,11 @@ it.effect(
         modelSelection: selection,
       });
       assert.equal((yield* generate).title, "Pinned title");
+      yield* Ref.update(quota, (usage) => ({
+        ...usage,
+        unavailable: { reason: "probeFailed" as const },
+      }));
+      assert.include((yield* Effect.flip(generate)).detail, "quota");
       yield* Ref.set(slug, "other-default");
       assert.include((yield* Effect.flip(generate)).detail, "pinned Astra model is unavailable");
     }).pipe(

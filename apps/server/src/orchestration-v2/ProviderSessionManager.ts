@@ -2806,6 +2806,37 @@ export const layerWithOptions = (
               modelFamily: normalizeModelMetricLabel(model),
             },
           });
+        // fork: a steer can arrive long after the turn passed admission. See FORK.md.
+        const deliveryRefusal = Effect.fn("ProviderSessionManager.deliveryRefusal")(function* (
+          input: Pick<
+            ProviderAdapter.ProviderAdapterV2SteerInput,
+            "threadId" | "providerThread" | "modelSelection"
+          >,
+        ) {
+          if (!astra) return;
+          if (
+            runtime.driver !== "codex" ||
+            runtime.instanceId !== astra.instanceId ||
+            input.providerThread.driver !== runtime.driver ||
+            input.providerThread.providerInstanceId !== runtime.instanceId ||
+            (input.modelSelection !== undefined &&
+              !modelSelectionsEqual(astra, input.modelSelection))
+          )
+            return "The session does not match the Astra policy.";
+          if (Option.isNone(serverSettings)) return "Could not check the Astra policy settings.";
+          const project = yield* Effect.all([
+            serverSettings.value.getSettings,
+            projectionStore.getThread(input.threadId),
+          ]).pipe(Effect.option);
+          if (Option.isNone(project)) return "Could not check the Astra policy settings.";
+          return astraRefusal(
+            astra,
+            yield* catalog.getPublishedProviders,
+            DateTime.toEpochMillis(yield* DateTime.now),
+            project.value[0],
+            project.value[1].projectId,
+          );
+        });
         // A start, continuation or compaction keeps the session busy until its turn.terminal.
         const busyTurn = <E>(
           input: Pick<
@@ -2863,16 +2894,7 @@ export const layerWithOptions = (
                 astra
                   ? () =>
                       Effect.gen(function* () {
-                        const refusal =
-                          runtime.driver !== "codex" ||
-                          runtime.instanceId !== astra.instanceId ||
-                          !modelSelectionsEqual(astra, input.modelSelection)
-                            ? "The session does not match the Astra policy."
-                            : astraRefusal(
-                                astra,
-                                yield* catalog.getPublishedProviders,
-                                DateTime.toEpochMillis(yield* DateTime.now),
-                              );
+                        const refusal = yield* deliveryRefusal(input);
                         if (refusal)
                           return yield* new ProviderAdapter.ProviderAdapterTurnStartError({
                             driver: runtime.driver,
@@ -3046,7 +3068,22 @@ export const layerWithOptions = (
               }),
           steerTurn: (input) =>
             observeActivity(providerSessionId, touchActivity(providerSessionId)).pipe(
-              Effect.andThen(runtime.steerTurn(input).pipe(turnMetrics("steer"))),
+              Effect.andThen(() =>
+                astra
+                  ? Effect.gen(function* () {
+                      if (yield* deliveryRefusal(input)) {
+                        // Declining preserves the message as a queued follow-up.
+                        return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                          driver: runtime.driver,
+                          providerThreadId: input.providerThread.id,
+                          providerTurnId: input.providerTurnId,
+                        });
+                      }
+                      return yield* runtime.steerTurn(input);
+                    })
+                  : runtime.steerTurn(input),
+              ),
+              turnMetrics("steer"),
             ),
           // A provider starved of memory can stop answering, so no caller may wait on it unbounded.
           interruptTurn: (input) =>

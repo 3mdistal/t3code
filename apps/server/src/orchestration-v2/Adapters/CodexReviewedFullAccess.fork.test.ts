@@ -31,6 +31,8 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import packageJson from "../../../package.json" with { type: "json" };
+import { codexRateLimitsToLimits } from "../../provider/codexUsageLimits.ts";
+import { AstraPolicy } from "../../provider/AstraPolicy.ts";
 import * as ProviderReplayHarness from "../testkit/ProviderReplayHarness.ts";
 import * as CodexAdapterV2 from "./CodexAdapterV2.ts";
 import {
@@ -330,7 +332,10 @@ describe("reviewed full access in a session", () => {
     },
   });
 
-  const transcript = (reviewed: boolean): CodexReplay.CodexAppServerReplayTranscript => {
+  const transcript = (
+    reviewed: boolean,
+    reroute = false,
+  ): CodexReplay.CodexAppServerReplayTranscript => {
     const threadStartId = 3;
     // Upstream names the thread and rereads its config before the first turn.
     const nameSetId = threadStartId + 1;
@@ -475,6 +480,23 @@ describe("reviewed full access in a session", () => {
             },
           },
         },
+        ...(reroute
+          ? [
+              {
+                type: "emit_inbound" as const,
+                frame: {
+                  method: "model/rerouted",
+                  params: {
+                    threadId: NATIVE_THREAD_ID,
+                    turnId: NATIVE_TURN_ID,
+                    fromModel: MODEL_SELECTION.model,
+                    toModel: "other-model",
+                    reason: "highRiskCyberActivity",
+                  },
+                },
+              },
+            ]
+          : []),
         {
           type: "emit_inbound",
           label: "turn/start",
@@ -488,17 +510,21 @@ describe("reviewed full access in a session", () => {
             params: { threadId: NATIVE_THREAD_ID, turn: nativeTurn("inProgress") },
           },
         },
-        review("review-approved", "approved"),
-        review("review-denied", "denied"),
-        review("review-aborted", "aborted"),
-        {
-          type: "emit_inbound",
-          label: "turn/completed",
-          frame: {
-            method: "turn/completed",
-            params: { threadId: NATIVE_THREAD_ID, turn: nativeTurn("completed") },
-          },
-        },
+        ...(reroute
+          ? []
+          : [
+              review("review-approved", "approved"),
+              review("review-denied", "denied"),
+              review("review-aborted", "aborted"),
+              {
+                type: "emit_inbound",
+                label: "turn/completed",
+                frame: {
+                  method: "turn/completed",
+                  params: { threadId: NATIVE_THREAD_ID, turn: nativeTurn("completed") },
+                },
+              } as const,
+            ]),
       ],
     };
   };
@@ -580,10 +606,11 @@ describe("reviewed full access in a session", () => {
     readonly reviewed: boolean;
     readonly t3Server: boolean;
     readonly rejoin?: "resume" | "fork" | "restart";
+    readonly reroute?: boolean;
   }) =>
     Effect.gen(function* () {
       const { reviewed, t3Server } = input;
-      const scripted = transcript(reviewed);
+      const scripted = transcript(reviewed, input.reroute);
       const threadStartResult = scripted.entries.flatMap((entry) =>
         entry.type === "emit_inbound" && entry.label === "thread/start" ? [entry.frame] : [],
       )[0] as { readonly result: { readonly thread: object } };
@@ -635,6 +662,16 @@ describe("reviewed full access in a session", () => {
       const driver = yield* CodexReplay.makeReplayDriver(replay, {});
       const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
         instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+        quotaSnapshot: Effect.succeed({
+          usageLimits: codexRateLimitsToLimits({
+            checkedAt: "1970-01-01T00:00:00.000Z",
+            snapshot: {
+              limitId: "codex",
+              primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 18000 },
+              secondary: { usedPercent: 34, windowDurationMins: 10080, resetsAt: 604800 },
+            },
+          }),
+        }),
         settings: decodeCodexSettings({
           reviewFlaggedCommandsInFullAccess: reviewed,
         }),
@@ -718,14 +755,17 @@ describe("reviewed full access in a session", () => {
             events.push(event);
           }).pipe(
             Effect.andThen(
-              event.type === "turn.terminal" ? Deferred.succeed(terminal, undefined) : Effect.void,
+              event.type === "turn.terminal" ||
+                (input.reroute && event.type === "provider_turn.updated")
+                ? Deferred.succeed(terminal, undefined)
+                : Effect.void,
             ),
           ),
         ),
         Effect.forkScoped,
       );
       const now = yield* DateTime.now;
-      yield* runtime.startTurn({
+      const turn: ProviderAdapter.ProviderAdapterV2TurnInput = {
         appThread: {
           createdBy: "user",
           creationSource: "web",
@@ -765,8 +805,16 @@ describe("reviewed full access in a session", () => {
         },
         modelSelection: MODEL_SELECTION,
         runtimePolicy: FULL_ACCESS,
-      });
+      };
+      yield* runtime.startTurn(turn);
       yield* Deferred.await(terminal);
+      if (input.reroute) {
+        const running = events.find((event) => event.type === "provider_turn.updated")!;
+        const error = yield* runtime
+          .steerTurn({ ...turn, providerTurnId: running.providerTurn.id })
+          .pipe(Effect.flip);
+        assert.equal(error._tag, "ProviderAdapterSteerDeclinedError");
+      }
       return {
         threadStarts,
         threadResumes,
@@ -785,6 +833,13 @@ describe("reviewed full access in a session", () => {
         ),
       ),
     );
+
+  it.effect("declines a steer after Codex reroutes the pinned turn", () =>
+    run({ reviewed: false, t3Server: false, reroute: true }).pipe(
+      Effect.provideService(AstraPolicy, MODEL_SELECTION),
+      Effect.asVoid,
+    ),
+  );
 
   it.effect("reviews, exempts connectors and shows only the denial when the setting is on", () =>
     Effect.gen(function* () {
