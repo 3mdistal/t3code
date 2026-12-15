@@ -1,3 +1,5 @@
+import * as Clock from "effect/Clock";
+import { AstraPolicy, astraChildRestrictions, astraQuotaRefusal } from "../provider/AstraPolicy.ts"; // fork: see FORK.md.
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -31,6 +33,7 @@ import {
   toJsonSchemaObject,
 } from "@t3tools/provider-core/server/textGenerationUtils";
 import {
+  modelSelectionsEqual, // fork: see FORK.md.
   codexModelFamily,
   getModelSelectionStringOptionValue,
   readCustomModelEntries,
@@ -68,7 +71,10 @@ const codexMcpServerOffFlags = (names: ReadonlyArray<string>) =>
       : ["--config", `mcp_servers.${name}.enabled=false`],
   );
 const encodeJsonString = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
-type CodexTextGenerationSnapshot = Pick<ServerProvider, "models" | "version" | "installedVersion">;
+type CodexTextGenerationSnapshot = Pick<
+  ServerProvider,
+  "models" | "version" | "installedVersion" | "usageLimits" | "limitedUntil"
+>;
 // Codex's own snake_case feature names; Codex special-cases an ephemeral "thread_title".
 const CODEX_THREAD_SOURCE = {
   generateThreadTitle: "thread_title",
@@ -104,6 +110,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
     Scope.Scope
   >,
 ) {
+  const astra = yield* AstraPolicy; // fork: see FORK.md.
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const commandSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -296,6 +303,19 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       const snapshot = yield* getSnapshot;
       const models = snapshot.models;
       const requestedModel = modelSelection.model;
+      // fork: never substitute a family match or the account default on catalog drift. See FORK.md.
+      if (
+        astra &&
+        (!modelSelectionsEqual(astra, modelSelection) ||
+          !models.some(
+            (m) => m.slug === astra.model && !m.isCustom && m.supportsTextGeneration !== false,
+          ))
+      ) {
+        return yield* new TextGenerationError({
+          operation,
+          detail: "The pinned Astra model is unavailable.",
+        });
+      }
       const listed = models.filter((candidate) => !candidate.isCustom);
       // An unlisted slug is one this account can't run, e.g. gpt-6-luna on a ChatGPT login.
       const requestedFamily = codexModelFamily(requestedModel);
@@ -385,6 +405,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           "features.hooks=false",
           ...(disableDaybreak ? ["--config", "daybreak=false"] : []),
           ...(serviceTier ? ["--config", `service_tier="${serviceTier}"`] : []),
+          ...(astra ? astraChildRestrictions : []), // fork: see FORK.md.
           "--output-schema",
           schemaPath,
           "--output-last-message",
@@ -404,6 +425,11 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         forceKillAfter: "1 second",
       });
 
+      // fork: MCP discovery and installation waits can outlive the quota reading. See FORK.md.
+      if (astra) {
+        const refusal = astraQuotaRefusal(yield* getSnapshot, yield* Clock.currentTimeMillis);
+        if (refusal) return yield* new TextGenerationError({ operation, detail: refusal });
+      }
       const child = yield* commandSpawner
         .spawn(command)
         .pipe(

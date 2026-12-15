@@ -45,6 +45,58 @@ headless, and agents may install and test freely on the Mac Mini.
 
 Each entry says what the patch is for, the files it touches, and the tests that prove it.
 
+### Pin automatic launches to Astra (`fork:`)
+
+The optional server environment variable `T3_ASTRA_INSTANCE` names **one concrete Codex instance ID**
+(for example `codex`). Use the ID from the owning server's provider list, never a display name or pool ID.
+Unset leaves ordinary model selection and failover intact. Use a dedicated server because this affects every
+caller on it. Remote clients follow the receiving server's policy. Configure every linked server separately.
+
+For rollout after approval, first let active turns, native background jobs and delegated tasks finish. Check
+that the selected account is signed in, enabled for each project and lists `gpt-6.3-astra` with High reasoning.
+Use the normal first-party Codex runtime without custom endpoints, launch overrides or independently configured
+agent hooks. Set the variable in the environment that **starts the server** and fully restart that host.
+
+- Windows desktop can inherit a user variable set with
+  `[Environment]::SetEnvironmentVariable('T3_ASTRA_INSTANCE','codex','User')` after signing out and back in.
+  For a WSL backend also add `T3_ASTRA_INSTANCE` to the colon-separated Windows `WSLENV`, preserving other entries.
+- On macOS set `T3_ASTRA_INSTANCE` in the LaunchAgent's `EnvironmentVariables` or run
+  `launchctl setenv T3_ASTRA_INSTANCE codex` before opening the desktop app for this login.
+- On cloud or headless hosts set `T3_ASTRA_INSTANCE=codex` in the server service environment and restart it
+  through its supervisor. Setting it in a project's terminal does not change a running server.
+
+Verify the server log says `Astra dispatch policy enabled` with the intended ID before releasing schedules.
+To roll back, remove the variable from that launcher and restart after work drains. No data migration is needed.
+Existing project settings, schedules and history stay intact. A thread can remember its new selection after use.
+
+[The policy](apps/server/src/provider/AstraPolicy.ts) overrides even explicit picks. Native imports retain the
+original driver, account and native ID. The first dispatch plans a handoff to the pinned account using the thread's
+stored history. A provider reroute of an already running turn is outside T3's control. T3 declines further steers
+to a different model and queues their messages as follow-ups.
+
+**No one-command exception is enabled.** The WebSocket authenticates a session and stamps client commands as
+user input. That session can also submit programmatic commands. Neither this stamp, an outside app's typed-input
+marker, prompt text nor a model preference proves deliberate approval. An exception needs a trusted confirmation
+from the person bound to the exact environment, thread, command, content and target settings. The server would
+need to verify and consume it once, without granting the next message, a child or a schedule the same exception.
+
+Use a Codex CLI subscription login that reports usage. ChatGPT subscription sharing currently reports no readable
+quota and stays blocked. The pinned account needs a successful reading less than five minutes old with a primary
+allowance and future resets. Any applicable full window, failed read or unknown capacity holds dispatch. Refresh
+usage after a reset or a long idle period, then choose Resume or Send now. Pending messages stay queued.
+An armed automatic continuation waits for admission before consuming its command ID. The next sweep retries it.
+Partial usage updates can report exhaustion but cannot establish a missing primary window or extend freshness. Helpers
+cannot queue, and a refusal after preparation or during a context transfer can still fail visibly. Check the
+thread before retrying. Another process can spend quota between the last published reading and a provider call.
+
+Codex gets High and Standard (`default`). T3 disables native child spawning, low-effort prompt suggestions and
+adapter-local retries that bypass admission. Use T3 delegation. Text helpers use the same pin. Independent CLIs,
+external workflow scripts and provider-internal processing are outside T3 dispatch. Simulated tests cover
+[pool dispatch](apps/server/src/orchestration-v2/ProviderPoolFailover.integration.fork.test.ts),
+[Codex steering](apps/server/src/orchestration-v2/Adapters/CodexReviewedFullAccess.fork.test.ts),
+[usage refresh](packages/provider-core/src/server/managedProvider.fork.test.ts) and
+[text generation](apps/server/src/textGeneration/AstraPolicy.fork.test.ts).
+
 ### Claude prompts end when their callback is superseded (`fork:`)
 
 An accepted steer retires the root permission or question callbacks that preceded it. The old tool is denied

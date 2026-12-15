@@ -96,6 +96,84 @@ function layerProviderHost(input: {
 const layerAlwaysRunTest = layerProviderHost({ runBackgroundWork: true });
 
 describe("makeManagedServerProvider", () => {
+  it.effect("exposes failed and missing probes when dispatch needs current usage", () =>
+    Effect.gen(function* () {
+      const healthy = {
+        checkedAt: refreshedSnapshot.checkedAt,
+        windows: [
+          {
+            id: "primary",
+            kind: "session",
+            label: "Session",
+            usedPercent: 42,
+            windowDurationMins: 300,
+            resetsAt: "2026-04-10T05:00:00.000Z",
+          },
+        ],
+      } as const;
+      const failed = {
+        checkedAt: "2026-04-10T00:00:02.000Z",
+        windows: [],
+        unavailable: { reason: "probeFailed" },
+      } as const;
+      const limits = yield* Ref.make<ServerProvider["usageLimits"]>(healthy);
+      const provider = yield* makeManagedServerProvider<TestSettings>({
+        resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+        getSettings: Effect.succeed({ enabled: true }),
+        streamSettings: Stream.empty,
+        haveSettingsChanged: () => false,
+        initialSnapshot: () => Effect.succeed(initialSnapshot),
+        checkProvider: Ref.get(limits).pipe(
+          Effect.map((usageLimits) => ({ ...refreshedSnapshot, usageLimits })),
+        ),
+        checkUsageLimits: Ref.get(limits),
+        requireCurrentUsage: (usage) => usage.windows.some((w) => w.id === "primary"),
+        refreshOnInterval: false,
+      });
+      yield* Stream.take(provider.streamChanges, 1).pipe(Stream.runDrain);
+      for (const refresh of [provider.refresh, provider.refreshUsage!()]) {
+        yield* Ref.set(limits, healthy);
+        yield* provider.refresh;
+        assert.deepEqual((yield* provider.getSnapshot).usageLimits, healthy);
+        yield* Ref.set(limits, failed);
+        yield* refresh;
+        assert.deepEqual((yield* provider.getSnapshot).usageLimits, failed);
+      }
+      yield* Ref.set(limits, healthy);
+      yield* provider.refresh;
+      const tick = {
+        checkedAt: "2026-04-10T00:10:00.000Z",
+        windows: [{ ...healthy.windows[0], usedPercent: 100 }],
+      };
+      yield* provider.applyUsageLimits(tick);
+      const updated = (yield* provider.getSnapshot).usageLimits;
+      assert.equal(updated?.windows[0]?.usedPercent, 100);
+      assert.equal(updated?.checkedAt, healthy.checkedAt);
+      for (const refresh of [provider.refreshUsage!(), provider.refresh]) {
+        yield* Ref.set(limits, {
+          checkedAt: "2026-04-10T00:09:00.000Z",
+          windows: [{ ...healthy.windows[0], usedPercent: 90 }],
+        });
+        yield* refresh;
+        assert.deepEqual((yield* provider.getSnapshot).usageLimits, updated);
+      }
+      yield* Ref.set(limits, { ...tick, windows: [{ ...healthy.windows[0], id: "secondary" }] });
+      yield* provider.refreshUsage!();
+      yield* provider.applyUsageLimits({ ...tick, windows: healthy.windows });
+      assert.deepEqual(
+        (yield* provider.getSnapshot).usageLimits?.windows.map((w) => w.id),
+        ["secondary"],
+      );
+      yield* Ref.set(limits, { ...healthy, checkedAt: "2026-04-10T00:11:00.000Z" });
+      yield* provider.refresh;
+      assert.deepEqual((yield* provider.getSnapshot).usageLimits?.windows, healthy.windows);
+      yield* Ref.set(limits, undefined);
+      yield* provider.refreshUsage!();
+      yield* provider.applyUsageLimits({ ...tick, windows: healthy.windows });
+      assert.isUndefined((yield* provider.getSnapshot).usageLimits);
+    }).pipe(Effect.scoped, Effect.provide(layerAlwaysRunTest)),
+  );
+
   it.effect("keeps the later cooldown across probes and clears it when the account changes", () =>
     Effect.scoped(
       Effect.gen(function* () {

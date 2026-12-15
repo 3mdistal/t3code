@@ -1,3 +1,4 @@
+import { AstraPolicy } from "../provider/AstraPolicy.ts"; // fork: see FORK.md.
 import {
   findProviderPool,
   runPoolFailoverCommandId,
@@ -61,6 +62,7 @@ export class PoolFailoverDispatch extends Context.Reference<WrapPoolFailoverDisp
 ) {}
 
 const make = Effect.gen(function* () {
+  const astra = yield* AstraPolicy; // fork: see FORK.md.
   const catalog = yield* ProviderPoolCatalog;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const dispatch = (yield* PoolFailoverDispatch)(orchestrator.dispatch);
@@ -78,6 +80,7 @@ const make = Effect.gen(function* () {
       until: DateTime.formatIso(DateTime.makeUnsafe(limitCooldownUntilMs(input.failure, nowMs))),
     });
     const asToday = { type: "finalize", resetAt: input.failure.resetAt ?? null } as const;
+    if (astra) return asToday; // fork: keep the actual account reset. See FORK.md.
     const owner = findProviderPool(yield* catalog.getPublishedProviders, input.providerInstanceId);
     if (owner === null) return asToday;
     yield* dispatch({

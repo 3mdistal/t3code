@@ -1,3 +1,6 @@
+import { modelSelectionsEqual } from "@t3tools/shared/model"; // fork: see FORK.md.
+import { AstraPolicy, astraRefusal } from "../provider/AstraPolicy.ts"; // fork: see FORK.md.
+import { ProviderPoolCatalog } from "./ProviderPoolCatalog.ts"; // fork: see FORK.md.
 import { writeClaudeWakeCancellationNotices } from "./ClaudeWakeCancellation.ts"; // fork: see FORK.md.
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -522,6 +525,9 @@ export const layerWithOptions = (
   Layer.effect(
     ProviderSessionManagerV2,
     Effect.gen(function* () {
+      // fork: see FORK.md.
+      const astra = yield* AstraPolicy;
+      const catalog = yield* ProviderPoolCatalog;
       const registry = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
       const fileSystem = yield* FileSystem.FileSystem;
       const mcpSessionRegistry = yield* McpSessionRegistry.McpSessionRegistry;
@@ -576,12 +582,13 @@ export const layerWithOptions = (
       const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
       // Read live: Codex per turn (its shared session outlives a toggle), Claude per query.
       // Unreadable settings keep it off.
-      const promptSuggestionsEnabled = Option.isNone(serverSettings)
-        ? Effect.succeed(false)
-        : serverSettings.value.getSettings.pipe(
-            Effect.map((settings) => settings.promptSuggestionsEnabled),
-            Effect.orElseSucceed(() => false),
-          );
+      const promptSuggestionsEnabled =
+        astra || Option.isNone(serverSettings) // fork: low-effort samples bypass dispatch. See FORK.md.
+          ? Effect.succeed(false)
+          : serverSettings.value.getSettings.pipe(
+              Effect.map((settings) => settings.promptSuggestionsEnabled),
+              Effect.orElseSucceed(() => false),
+            );
       // Labs flag, read live: Codex picks it up when a thread loads, the others at once.
       const backgroundCompactionEnabled = Option.isNone(serverSettings)
         ? Effect.succeed(false)
@@ -2799,11 +2806,42 @@ export const layerWithOptions = (
               modelFamily: normalizeModelMetricLabel(model),
             },
           });
+        // fork: a steer can arrive long after the turn passed admission. See FORK.md.
+        const deliveryRefusal = Effect.fn("ProviderSessionManager.deliveryRefusal")(function* (
+          input: Pick<
+            ProviderAdapter.ProviderAdapterV2SteerInput,
+            "threadId" | "providerThread" | "modelSelection"
+          >,
+        ) {
+          if (!astra) return;
+          if (
+            runtime.driver !== "codex" ||
+            runtime.instanceId !== astra.instanceId ||
+            input.providerThread.driver !== runtime.driver ||
+            input.providerThread.providerInstanceId !== runtime.instanceId ||
+            (input.modelSelection !== undefined &&
+              !modelSelectionsEqual(astra, input.modelSelection))
+          )
+            return "The session does not match the Astra policy.";
+          if (Option.isNone(serverSettings)) return "Could not check the Astra policy settings.";
+          const project = yield* Effect.all([
+            serverSettings.value.getSettings,
+            projectionStore.getThread(input.threadId),
+          ]).pipe(Effect.option);
+          if (Option.isNone(project)) return "Could not check the Astra policy settings.";
+          return astraRefusal(
+            astra,
+            yield* catalog.getPublishedProviders,
+            DateTime.toEpochMillis(yield* DateTime.now),
+            project.value[0],
+            project.value[1].projectId,
+          );
+        });
         // A start, continuation or compaction keeps the session busy until its turn.terminal.
         const busyTurn = <E>(
           input: Pick<
             ProviderAdapter.ProviderAdapterV2TurnInput,
-            "threadId" | "providerThread" | "runOrdinal" | "runId"
+            "threadId" | "providerThread" | "runOrdinal" | "runId" | "modelSelection" // fork: see FORK.md.
           >,
           run: () => Effect.Effect<void, E>,
         ) =>
@@ -2852,7 +2890,23 @@ export const layerWithOptions = (
                         ),
                   ),
                 ),
-                run,
+                // fork: last check for starts, resumes and compactions, including reused sessions. See FORK.md.
+                astra
+                  ? () =>
+                      Effect.gen(function* () {
+                        const refusal = yield* deliveryRefusal(input);
+                        if (refusal)
+                          return yield* new ProviderAdapter.ProviderAdapterTurnStartError({
+                            driver: runtime.driver,
+                            threadId: input.threadId,
+                            providerThreadId: input.providerThread.id,
+                            runId: input.runId,
+                            cause: refusal,
+                            refusedBeforePrompt: true,
+                          });
+                        return yield* run();
+                      })
+                  : run,
                 (_, exit) =>
                   Exit.isFailure(exit)
                     ? observeActivity(
@@ -3014,7 +3068,22 @@ export const layerWithOptions = (
               }),
           steerTurn: (input) =>
             observeActivity(providerSessionId, touchActivity(providerSessionId)).pipe(
-              Effect.andThen(runtime.steerTurn(input).pipe(turnMetrics("steer"))),
+              Effect.andThen(() =>
+                astra
+                  ? Effect.gen(function* () {
+                      if (yield* deliveryRefusal(input)) {
+                        // Declining preserves the message as a queued follow-up.
+                        return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                          driver: runtime.driver,
+                          providerThreadId: input.providerThread.id,
+                          providerTurnId: input.providerTurnId,
+                        });
+                      }
+                      return yield* runtime.steerTurn(input);
+                    })
+                  : runtime.steerTurn(input),
+              ),
+              turnMetrics("steer"),
             ),
           // A provider starved of memory can stop answering, so no caller may wait on it unbounded.
           interruptTurn: (input) =>

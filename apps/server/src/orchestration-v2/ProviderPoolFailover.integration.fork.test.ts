@@ -1,6 +1,10 @@
+import { codexRateLimitsToLimits } from "../provider/codexUsageLimits.ts";
+import { AstraPolicy, astraSelection, astraRefusal } from "../provider/AstraPolicy.ts";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  ScheduledTaskId,
+  type ModelSelection,
   MessageId,
   ProjectId,
   ProviderDriverKind,
@@ -33,7 +37,10 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import {
+  buildCodexTurnStartParams,
+  CodexProviderCapabilitiesV2,
+} from "./Adapters/CodexAdapterV2.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -74,6 +81,8 @@ interface PoolAdapterState {
     readonly attemptId: string;
     readonly threadId: ThreadId | null;
     readonly prompt: string;
+    readonly selection: ModelSelection;
+    readonly mode: string;
   }>;
 }
 
@@ -151,6 +160,8 @@ function makePoolAdapter(
                     attemptId: input.attemptId,
                     threadId: input.providerThread.appThreadId,
                     prompt,
+                    selection: input.modelSelection,
+                    mode: input.runtimePolicy.runtimeMode,
                   },
                 ],
               }));
@@ -1642,4 +1653,443 @@ it.live.each(["crash", "shutdown"] as const)(
         );
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+const codex = ProviderInstanceId.make("codex");
+const astra = astraSelection(codex);
+const astraProviderAt = (now: number): ServerProvider => ({
+  ...makeProvider(codex, "Codex", "codex:test"),
+  checkedAt: DateTime.formatIso(DateTime.makeUnsafe(now)),
+  usageLimits: codexRateLimitsToLimits({
+    checkedAt: DateTime.formatIso(DateTime.makeUnsafe(now)),
+    snapshot: {
+      limitId: "codex",
+      planType: "pro",
+      primary: {
+        usedPercent: 28,
+        windowDurationMins: 300,
+        resetsAt: Math.floor((now + minutes(125)) / 1000),
+      },
+      secondary: {
+        usedPercent: 47,
+        windowDurationMins: 10080,
+        resetsAt: Math.floor((now + minutes(4320)) / 1000),
+      },
+    },
+  }),
+  driver: ProviderDriverKind.make("codex"),
+  models: [
+    {
+      slug: "gpt-6.3-astra",
+      name: "Astra",
+      isCustom: false,
+      capabilities: {
+        optionDescriptors: [
+          {
+            id: "reasoningEffort",
+            label: "Reasoning",
+            type: "select",
+            options: [{ id: "high", label: "High" }],
+          },
+        ],
+      },
+    },
+  ],
+});
+
+it.live(
+  "keeps the same Astra recovery command retryable until a fresh reading and delivers once",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("thread:astra-reset");
+        const cwd = yield* checkpointWorkspace("astra-reset");
+        const time = makeAdvancingClock(yield* Clock.Clock);
+        const now = yield* Clock.currentTimeMillis;
+        const state = yield* Ref.make<PoolAdapterState>({
+          failNextStart: DateTime.formatIso(DateTime.makeUnsafe(now + minutes(10))),
+          holdTurn: null,
+          started: [],
+        });
+        const providers = yield* Ref.make<ReadonlyArray<ServerProvider>>([astraProviderAt(now)]);
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          yield* createThread(threadId, cwd, codex);
+          const failed = yield* awaitRunStatus(threadId, "failed");
+          yield* sendMessage(threadId, "limited");
+          yield* Fiber.join(failed);
+          yield* worker.drain();
+          const shell = (yield* orchestrator.getThreadShell(threadId))!;
+          yield* orchestrator.dispatch(limitRecoveryCommand(shell, true, now)!);
+          yield* time.advance(minutes(11));
+          const command = () =>
+            Effect.gen(function* () {
+              const armed = (yield* orchestrator.getThreadShell(threadId))!;
+              return limitRecoveryCommand(armed, true, yield* Clock.currentTimeMillis)!;
+            });
+          const resume = yield* command();
+          const refusal = yield* orchestrator.dispatch(resume).pipe(Effect.flip);
+          assert.include(String(refusal.cause), "quota");
+          assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 1);
+          assert.deepEqual(yield* command(), resume);
+          yield* Ref.set(providers, [astraProviderAt(yield* Clock.currentTimeMillis)]);
+          const completed = yield* awaitRunStatus(threadId, "completed");
+          yield* orchestrator.dispatch(resume);
+          yield* Fiber.join(completed);
+          yield* worker.drain();
+          yield* orchestrator.dispatch(resume);
+          assert.deepEqual(
+            (yield* orchestrator.getThreadProjection(threadId)).runs.map((r) => r.status),
+            ["failed", "completed"],
+          );
+          assert.lengthOf((yield* Ref.get(state)).started, 2);
+        }).pipe(
+          Effect.provide(
+            ProviderReplayHarness.layerWithRegistry(
+              { name: "astra-reset" },
+              makeRegistry({ first: "claude:first", second: "claude:second" }, state, true),
+              {
+                settings: { ...settings, providerPools: {} },
+                poolCatalog: makeCatalog(providers, {}),
+              },
+            ).pipe(Layer.provide(Layer.succeed(AstraPolicy, astra))),
+          ),
+          Effect.provideService(Clock.Clock, time.clock),
+        );
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.live(
+  "routes a saved thread, queued schedule and delegated child once under the deployment policy",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-astra-" });
+        const cwd = yield* checkpointWorkspace("astra-policy");
+        const threadId = ThreadId.make("thread:astra-policy");
+        const hold = yield* Deferred.make<void>();
+        const state = yield* Ref.make<PoolAdapterState>({
+          failNextStart: null,
+          holdTurn: null,
+          started: [],
+        });
+        const astraProvider = astraProviderAt(yield* Clock.currentTimeMillis);
+        const providers = yield* Ref.make<ReadonlyArray<ServerProvider>>([
+          makeProvider(first, "Claude", "claude:first"),
+          astraProvider,
+        ]);
+        const runtime = (policy?: ModelSelection) =>
+          ProviderReplayHarness.layerWithRegistry(
+            { name: "astra-policy" },
+            makeRegistry({ first: "claude:first", second: "claude:second" }, state, true),
+            {
+              settings: { ...settings, providerPools: {} },
+              poolCatalog: makeCatalog(providers, {}),
+              databaseLayer: SqlitePersistence.layerFromPath(path.join(dir, "state.sqlite")).pipe(
+                Layer.provide(NodeServices.layer),
+              ),
+            },
+          ).pipe(Layer.provide(Layer.succeed(AstraPolicy, policy)));
+        const history = ["first Claude turn", "second Claude turn", "third Claude turn"];
+        yield* Effect.gen(function* () {
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          yield* createThread(threadId, cwd, first);
+          for (const prompt of history) {
+            const completed = yield* awaitRunStatus(threadId, "completed");
+            yield* sendMessage(threadId, prompt);
+            yield* Fiber.join(completed);
+            yield* worker.drain();
+          }
+        }).pipe(Effect.provide(runtime()));
+        yield* Ref.update(state, (current) => ({ ...current, holdTurn: hold, started: [] }));
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          assert.equal(
+            (yield* orchestrator.getThreadProjection(threadId)).thread.providerInstanceId,
+            first,
+          );
+          const running = yield* awaitProviderTurnRunning(threadId);
+          yield* sendMessage(threadId, "resume");
+          yield* Fiber.join(running);
+          const projection = yield* orchestrator.getThreadProjection(threadId);
+          const parent = projection.runs.at(-1)!;
+          const handoff = projection.contextHandoffs.find((item) => item.targetRunId === parent.id);
+          assert.deepEqual(
+            handoff?.history?.messages.map((message) => message.text),
+            history,
+          );
+          yield* Ref.update(state, (current) => ({ ...current, holdTurn: null }));
+          const command = {
+            type: "message.dispatch" as const,
+            threadId,
+            commandId: CommandId.make("schedule"),
+            messageId: MessageId.make("scheduled-message"),
+            scheduledTaskId: ScheduledTaskId.make("scheduled-task:test"),
+            createdBy: "user" as const,
+            creationSource: "web" as const,
+            text: "scheduled",
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" as const },
+          };
+          yield* orchestrator.dispatch(command);
+          yield* orchestrator.dispatch(command);
+          // A child settling after its parent legitimately wakes it with another turn.
+          const childCompleted = yield* awaitEvent(
+            threadId,
+            (event) => event.type === "subagent.updated" && event.payload.status === "completed",
+          );
+          yield* orchestrator.dispatch({
+            type: "delegated_task.request",
+            commandId: CommandId.make("delegate"),
+            parentThreadId: threadId,
+            parentRunId: parent.id,
+            parentNodeId: parent.rootNodeId!,
+            task: "child",
+            modelSelection: {
+              instanceId: poolId,
+              model,
+              options: [{ id: "fastMode", value: true }],
+            },
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            completionWake: "settled_only",
+            createdBy: "agent",
+            creationSource: "mcp",
+          });
+          yield* Fiber.join(childCompleted);
+          const scheduled = yield* awaitEvent(
+            threadId,
+            (event) =>
+              event.type === "run.updated" &&
+              event.payload.userMessageId === command.messageId &&
+              event.payload.status === "completed",
+          );
+          yield* Deferred.succeed(hold, undefined);
+          yield* Fiber.join(scheduled);
+          yield* worker.drain();
+          const started = (yield* Ref.get(state)).started;
+          assert.lengthOf(started, 3);
+          for (const turn of started) assert.deepEqual(turn.selection, astra);
+          assert.equal(
+            started.find((turn) => turn.threadId !== threadId)?.mode,
+            "approval-required",
+          );
+          assert.deepEqual(
+            started
+              .filter((turn) => turn.threadId === threadId)
+              .map((turn) => turn.prompt.split("\n").at(-1)),
+            ["resume", "scheduled"],
+          );
+          yield* Ref.set(providers, [
+            { ...astraProvider, limitedUntil: "2099-01-01T00:00:00.000Z" },
+          ]);
+          yield* sendMessage(threadId, "blocked", first);
+          yield* worker.drain();
+          assert.lengthOf((yield* Ref.get(state)).started, 3);
+          const blocked = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(blocked.runs.at(-1)?.status, "queued");
+          assert.isTrue(blocked.runs.at(-1)?.queueHeld);
+          assert.isTrue(
+            blocked.turnItems.some(
+              (item) => item.type === "system_notice" && item.message.includes("quota"),
+            ),
+          );
+        }).pipe(Effect.provide(runtime(astra)));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.live(
+  "keeps the native import and holds sends and steers until the pinned quota is readable",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("thread:astra-import");
+        const cwd = yield* checkpointWorkspace("astra-import");
+        const hold = yield* Deferred.make<void>();
+        const state = yield* Ref.make<PoolAdapterState>({
+          failNextStart: null,
+          holdTurn: hold,
+          started: [],
+        });
+        const ready = astraProviderAt(yield* Clock.currentTimeMillis);
+        const unknown = { ...ready, usageLimits: undefined };
+        const providers = yield* Ref.make<ReadonlyArray<ServerProvider>>([unknown]);
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const ref = { driver, nativeId: "native-claude", strength: "strong" } as const;
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("astra-import"),
+            threadId,
+            projectId,
+            title: "Native import",
+            modelSelection: { instanceId: first, model },
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: cwd,
+            createdBy: "user",
+            creationSource: "web",
+            importedNativeThread: { ref },
+          });
+          const imported = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(imported.thread.providerInstanceId, first);
+          const native = imported.providerThreads[0]!;
+          assert.equal(native.driver, driver);
+          assert.equal(native.providerInstanceId, first);
+          assert.deepEqual(native.nativeThreadRef, ref);
+          assert.equal(
+            native.id,
+            IdAllocator.derive.providerThread({
+              driver,
+              providerInstanceId: first,
+              nativeThreadId: ref.nativeId,
+            }),
+          );
+          yield* sendMessage(threadId, "first message");
+          const queued = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+          assert.isTrue(queued.queueHeld);
+          assert.equal(queued.status, "queued");
+          for (const type of ["queue.resume", "queued-run.start"] as const) {
+            const refused = yield* orchestrator
+              .dispatch({
+                type,
+                commandId: CommandId.make(type),
+                threadId,
+                runId: queued.id,
+              })
+              .pipe(Effect.flip);
+            assert.include(String(refused.cause), "quota");
+          }
+          assert.isEmpty((yield* Ref.get(state)).started);
+          yield* Ref.set(providers, [ready]);
+          const running = yield* awaitProviderTurnRunning(threadId);
+          yield* orchestrator.dispatch({
+            type: "queued-run.start",
+            commandId: CommandId.make("admit"),
+            threadId,
+            runId: queued.id,
+          });
+          yield* Fiber.join(running);
+          yield* Ref.set(providers, [unknown]);
+          const messageId = MessageId.make("astra-steer");
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("astra-steer"),
+            threadId,
+            messageId,
+            createdBy: "user",
+            creationSource: "web",
+            text: "follow up",
+            attachments: [],
+            dispatchMode: { type: "steer_active", targetRunId: queued.id },
+          });
+          yield* worker.drain();
+          const steered = yield* orchestrator.getThreadProjection(threadId);
+          const followUp = steered.runs.find((run) => run.userMessageId === messageId);
+          assert.equal(followUp?.status, "queued");
+          assert.isTrue(followUp?.queueHeld);
+          const completed = yield* awaitRunStatus(threadId, "completed", 1);
+          yield* Deferred.succeed(hold, undefined);
+          yield* Fiber.join(completed);
+          yield* worker.drain();
+          assert.lengthOf((yield* Ref.get(state)).started, 1);
+          yield* Ref.set(providers, [ready]);
+          const delivered = yield* awaitRunStatus(threadId, "completed", 2);
+          yield* orchestrator.dispatch({
+            type: "queue.resume",
+            commandId: CommandId.make("resume"),
+            threadId,
+          });
+          yield* Fiber.join(delivered);
+          yield* worker.drain();
+          const started = (yield* Ref.get(state)).started;
+          assert.deepEqual(
+            started.map((turn) => turn.prompt),
+            ["first message", "follow up"],
+          );
+          for (const turn of started) assert.deepEqual(turn.selection, astra);
+        }).pipe(
+          Effect.provide(
+            ProviderReplayHarness.layerWithRegistry(
+              { name: "astra-import" },
+              makeRegistry({ first: "claude:first", second: "claude:second" }, state, true),
+              {
+                settings: {
+                  ...settings,
+                  providerPools: {},
+                  projectSettingsOverrides: {
+                    [projectId]: { providerInstances: { [first]: { enabled: false } } },
+                  },
+                },
+                poolCatalog: makeCatalog(providers, {}),
+              },
+            ).pipe(Layer.provide(Layer.succeed(AstraPolicy, astra))),
+          ),
+        );
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("uses High and Standard on the wire and rejects an unverified Astra catalog", () =>
+  Effect.gen(function* () {
+    const astraProvider = astraProviderAt(0);
+    const params = yield* buildCodexTurnStartParams({
+      hasT3Mcp: true,
+      nativeSubagents: false,
+      nativeThreadId: "native-astra",
+      codexInput: [{ type: "text", text: "test" }],
+      runtimePolicy: { runtimeMode: "approval-required", interactionMode: "plan", cwd: null },
+      modelSelection: astra,
+    });
+    const instructions = params.additionalContext?.t3_code_orchestration_01?.value;
+    assert.include(instructions, "delegate_task");
+    assert.notInclude(instructions, "spawn_agent");
+    assert.equal(params.model, "gpt-6.3-astra");
+    assert.equal(params.effort, "high");
+    assert.equal(params.serviceTier, "default");
+    assert.equal(params.approvalsReviewer, "user");
+    assert.deepEqual(params.collaborationMode, {
+      mode: "plan",
+      settings: { model: "gpt-6.3-astra", reasoning_effort: "high" },
+    });
+    assert.isUndefined(astraRefusal(astra, [astraProvider], 0));
+    const usage = astraProvider.usageLimits!;
+    const primary = usage.windows.find((window) => window.id === "primary")!;
+    const weekly = usage.windows.find((window) => window.id === "secondary")!;
+    for (const usageLimits of [
+      undefined,
+      { ...usage, unavailable: { reason: "probeFailed" as const } },
+      { ...usage, unavailable: { reason: "unsupported" as const } },
+      { ...usage, needsUsageAccess: true as const },
+      { ...usage, zeroSpendCap: true },
+      { ...usage, windows: [] },
+      { ...usage, checkedAt: "invalid" },
+      { ...usage, checkedAt: DateTime.formatIso(DateTime.makeUnsafe(-minutes(6))) },
+      { ...usage, checkedAt: DateTime.formatIso(DateTime.makeUnsafe(minutes(1))) },
+      { ...usage, windows: [weekly] },
+      { ...usage, windows: [{ ...primary, modelIds: ["another-model"] }] },
+      { ...usage, windows: [{ ...primary, usedPercent: Number.NaN }] },
+      { ...usage, windows: [{ ...primary, resetsAt: undefined }] },
+      { ...usage, windows: [{ ...primary, resetsAt: usage.checkedAt }] },
+      { ...usage, windows: [primary, { ...weekly, usedPercent: 100 }] },
+    ]) {
+      assert.include(astraRefusal(astra, [{ ...astraProvider, usageLimits }], 0), "quota");
+    }
+    for (const blocked of [
+      { ...astraProvider, driver },
+      { ...astraProvider, modelsRetained: true as const },
+      { ...astraProvider, models: [{ ...astraProvider.models[0]!, isCustom: true }] },
+      { ...astraProvider, models: [{ ...astraProvider.models[0]!, capabilities: null }] },
+      { ...astraProvider, auth: { status: "unknown" as const } },
+    ])
+      assert.isString(astraRefusal(astra, [blocked], 0));
+  }),
 );

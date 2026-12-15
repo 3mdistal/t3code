@@ -1,3 +1,4 @@
+import { AstraPolicy, astraRefusal } from "../provider/AstraPolicy.ts"; // fork: see FORK.md.
 import type {
   OrchestrationV2ThreadLinkMetadata,
   GuestShareId,
@@ -263,6 +264,12 @@ const isMessageQuestionAnswer = Schema.is(
   Schema.Union([TrimmedNonEmptyString, Schema.NonEmptyArray(TrimmedNonEmptyString)]),
 );
 
+// fork: an armed recovery belongs to the next sweep until it can actually start.
+class RecoveryAdmissionPending extends Schema.TaggedError<RecoveryAdmissionPending>()(
+  "RecoveryAdmissionPending",
+  { message: Schema.String },
+) {}
+
 export class OrchestratorDispatchError extends Schema.TaggedError<OrchestratorDispatchError>()(
   "OrchestratorDispatchError",
   {
@@ -392,6 +399,7 @@ export class OrchestratorSteerBlockedByQuestionError extends Schema.TaggedError<
   }
 }
 
+const isRecoveryAdmissionPending = Schema.is(RecoveryAdmissionPending);
 const isOrchestratorDispatchError = Schema.is(OrchestratorDispatchError);
 
 /** The ceiling refusal under however many dispatch errors wrapped it on the way out. */
@@ -1890,7 +1898,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         };
   const poolRouting = yield* makePoolRouting; // fork: account pools, see FORK.md.
   const { resolveRouting } = poolRouting;
+  // fork: deployment verification without starting a turn. See FORK.md.
+  const astra = yield* AstraPolicy;
+  if (astra)
+    yield* Effect.logInfo("Astra dispatch policy enabled", { instanceId: astra.instanceId });
   const limitsAdmission = yield* makeLimitsAdmission; // fork: limits, see FORK.md.
+
+  const astraHold = Effect.fn("Orchestrator.astraHold")(function* (projectId: ProjectId) {
+    if (!astra) return;
+    return astraRefusal(
+      astra,
+      yield* poolRouting.getPublishedProviders,
+      DateTime.toEpochMillis(yield* DateTime.now),
+      yield* serverSettings.getSettings.pipe(Effect.orDie),
+      projectId,
+    );
+  });
 
   const routeSelection = Effect.fn("Orchestrator.routeSelection")(function* (
     input: Parameters<typeof resolveRouting>[0] & {
@@ -1898,6 +1921,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       readonly commandType: string;
     },
   ) {
+    // fork: resolve stale saved picks before planning provider switches and handoffs. See FORK.md.
+    if (astra) return { type: "unrouted" as const, selection: astra };
     const routed = yield* resolveRouting(input);
     if (routed.type === "no_eligible_member") {
       return yield* new OrchestratorDispatchError({
@@ -2886,14 +2911,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (limitsHold !== undefined) {
         return yield* writeSystemEvents([limitsHold.run, limitsHold.notice]);
       }
-      const modelSelection = queuedRunModelSelection(projection, storedQueuedRun);
+      // fork: a schedule or queued message may predate this deployment. See FORK.md.
+      const modelSelection = astra ?? queuedRunModelSelection(projection, storedQueuedRun);
       // fork: the run may be repinned to another account below, see FORK.md.
       const pinnedRun = {
         ...storedQueuedRun,
         modelSelection,
         providerInstanceId: modelSelection.instanceId,
       };
-      const repinnedRun = yield* repinQueuedRun({ projection, queuedRun: pinnedRun }); // fork: see FORK.md.
+      const repinnedRun = astra
+        ? null
+        : yield* repinQueuedRun({ projection, queuedRun: pinnedRun }); // fork: see FORK.md.
       if (repinnedRun !== null) {
         projection = yield* readCommandProjection(threadId);
       }
@@ -2939,10 +2967,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         failureClass !== undefined &&
         failureClass !== "validation_error" &&
         failedRun?.providerInstanceId === queuedRun.providerInstanceId;
-      if (worktreeMissing || instanceDisabled || providerFailed) {
+      // fork: leave pending deliveries in the queue when the pinned account is unavailable. See FORK.md.
+      const astraBlocked =
+        astra &&
+        ((queuedMessage !== undefined &&
+          isBufferedProviderNotification(queuedMessage) &&
+          storedQueuedRun.providerInstanceId !== astra.instanceId) ||
+          astraRefusal(
+            astra,
+            yield* poolRouting.getPublishedProviders,
+            DateTime.toEpochMillis(yield* DateTime.now),
+            settings,
+            projection.thread.projectId,
+          ));
+      if (worktreeMissing || instanceDisabled || providerFailed || astraBlocked) {
         // A buffered wake prompts nothing: it replays output the CLI already produced.
         const wakes =
-          worktreeMissing || instanceDisabled
+          worktreeMissing || instanceDisabled || astraBlocked // fork: see FORK.md.
             ? []
             : queuedRunsInDeliveryOrder(projection).filter((run) => {
                 const message = projection.messages.find(
@@ -4537,15 +4578,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
 
-    // fork: a pool id routes to one of its accounts, see FORK.md.
-    const modelSelection = (yield* routeSelection({
-      commandId: command.commandId,
-      commandType: command.type,
-      selection: command.modelSelection,
-      current: null,
-      threadId: command.threadId,
-      projectId: command.projectId,
-    })).selection;
+    // fork: an import identifies an existing native conversation. Route its first send instead.
+    const modelSelection =
+      command.importedNativeThread !== undefined
+        ? command.modelSelection
+        : (yield* routeSelection({
+            commandId: command.commandId,
+            commandType: command.type,
+            selection: command.modelSelection,
+            current: null,
+            threadId: command.threadId,
+            projectId: command.projectId,
+          })).selection;
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
     // Clients hide groups while the setting is off. A thread one still asks to group starts ungrouped.
@@ -6384,7 +6428,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 type: "provider-session.apply-model-selection",
                 providerSessionId,
                 providerThreadId: providerThread.id,
-                modelSelection: command.modelSelection,
+                modelSelection: astra ?? command.modelSelection, // fork: see FORK.md.
               },
             } satisfies PendingOrchestrationEffectV2,
           ]);
@@ -8200,6 +8244,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       return;
     }
+    if (astra) return; // fork: never replay a limited prompt on another account. See FORK.md.
     const excluded = new Set([
       run.providerInstanceId,
       ...projection.attempts
@@ -8549,6 +8594,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
       return;
     }
+    const requestedSelection = astra ?? command.modelSelection; // fork: see FORK.md.
     const activeProviderInstanceId = projection.providerThreads.find(
       (candidate) => candidate.id === projection.thread.activeProviderThreadId,
     )?.providerInstanceId;
@@ -8557,7 +8603,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       activeProviderInstanceId !== undefined &&
       activeProviderInstanceId !==
-        (command.modelSelection ?? projection.thread.modelSelection).instanceId
+        (requestedSelection ?? projection.thread.modelSelection).instanceId
     ) {
       projection = yield* getProjectionWithPendingEvents(command.threadId, events);
     }
@@ -8851,11 +8897,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ]);
       projection = applyToProjection(projection, event);
     }
+    // fork: never turn a different provider's buffered output into a fresh prompt. See FORK.md.
+    if (
+      astra &&
+      isBufferedProviderNotification(command) &&
+      projection.thread.providerInstanceId !== astra.instanceId
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "A buffered notification belongs to a different provider.",
+      });
+    }
     // fork: a pool id routes to one of its accounts, see FORK.md.
     let modelSelection = (yield* routeSelection({
       commandId: command.commandId,
       commandType: command.type,
-      selection: command.modelSelection ?? projection.thread.modelSelection,
+      selection: requestedSelection ?? projection.thread.modelSelection,
       current: {
         instanceId: projection.thread.providerInstanceId,
         busy: projection.runs.some(isActiveRun),
@@ -9070,13 +9128,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // A steer that switches provider needs a new turn. A provider that cannot restart its
     // turn for new input takes it after the turn, like a provider that cannot steer at all.
     // An explicit steer that Stop reached still fails below.
-    if (dispatchMode.type === "steer_active" && command.modelSelection !== undefined) {
+    if (dispatchMode.type === "steer_active" && requestedSelection !== undefined) {
       const targetRunId = dispatchMode.targetRunId;
       const target = projection.runs.find((run) => run.id === targetRunId);
       if (
         target !== undefined &&
         isActiveRun(target) &&
-        target.providerInstanceId !== command.modelSelection.instanceId &&
+        target.providerInstanceId !== requestedSelection.instanceId &&
         !(yield* stopReachedRun(command, command.threadId, target.id))
       ) {
         // Before the provider session starts, the adapter's capabilities stand in for its own.
@@ -9349,8 +9407,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       dispatchMode.type === "start_immediately" ||
       dispatchMode.type === "queue_after_active";
     // fork: limits, see FORK.md. With nothing to queue behind, a run the limits hold queues on its own.
+    const quotaHold =
+      astra &&
+      dispatchMode.type !== "defer_start" &&
+      pendingMergeBackTransfers.length === 0 &&
+      pendingForkTransferForThread(projection) === undefined
+        ? yield* astraHold(projection.thread.projectId)
+        : undefined;
     const heldByLimits =
       pauseOrderNotice ??
+      quotaHold ??
       (yield* limitsAdmission.newRunNotice({
         projection,
         message: command,
@@ -9362,6 +9428,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }));
     const shouldQueue =
       (queueBehindRun !== undefined || heldByLimits !== undefined) && startsOrQueuesRun; // fork: limits, see FORK.md.
+    // fork: the last limited run blocks ordinary queue delivery. Do not put its
+    // own continuation behind that hold or consume its deterministic receipt.
+    if (astra && command.usageLimitContinuationOfRunId !== undefined && shouldQueue) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: new RecoveryAdmissionPending({
+          message: heldByLimits ?? "Waiting to resume the limited run.",
+        }),
+      });
+    }
     // An explicit pick queued ahead reaches the thread only when its run starts. A goal or
     // restart command that stops the active run goes first, so nothing queued applies before it.
     // Buffered provider wakes drain output their own provider already produced.
@@ -9383,7 +9460,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       !followsCurrentConversation(incomingMessage) &&
       !isBufferedProviderNotification(incomingMessage)
     ) {
-      modelSelection = queueTailModelSelection(projection);
+      modelSelection = astra ?? queueTailModelSelection(projection); // fork: see FORK.md.
     }
     yield* ensureGoalCommandSupported(command, command, modelSelection.instanceId);
     // Client messages resume held queues; server continuations and scheduled tasks do not.
@@ -9399,7 +9476,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       sentByUserFromClient &&
       startsOrQueuesRun &&
       !worktreeSetupUnresolved &&
-      pauseOrderNotice === undefined // fork: limits, see FORK.md.
+      pauseOrderNotice === undefined &&
+      quotaHold === undefined // fork: limits, see FORK.md.
         ? projection.runs.filter((run) => run.status === "queued" && run.queueHeld === true)
         : [];
     const releasedAt = yield* DateTime.now;
@@ -14003,7 +14081,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
     // A scheduled delivery steers on the thread's current pick, so /goal must suit that provider.
-    const modelSelection = queuedRunModelSelection(projection, queuedRun);
+    const modelSelection = astra ?? queuedRunModelSelection(projection, queuedRun); // fork: see FORK.md.
     const parsedGoalCommand = parseGoalCommand(queuedMessage);
     const goalCommand =
       parsedGoalCommand === null ||
@@ -14495,7 +14573,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: "A guest's message cannot be edited. Cancel it instead.",
       });
     }
-    const modelSelection = command.modelSelection ?? queuedRunModelSelection(projection, queuedRun);
+    const modelSelection =
+      astra ?? command.modelSelection ?? queuedRunModelSelection(projection, queuedRun); // fork: see FORK.md.
     yield* ensureGoalCommandSupported(
       command,
       { text: command.text, attachments: command.attachments ?? queuedMessage.attachments },
@@ -14831,6 +14910,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
       // fork: limits, see FORK.md. A run the limits hold waits in the queue instead of starting.
       const limitsHold = yield* limitsAdmission.holdPreparedRun({
+        quotaHold: astra ? yield* astraHold(projection.thread.projectId) : undefined,
         projection,
         run: state.run,
         ordinal: nextTurnItemOrdinal(projection),
@@ -18831,10 +18911,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         }
         const nextRun = selectedRun ?? queuedRunsInDeliveryOrder(projection)[0];
+        // fork: Send now and Resume must check the same account as automatic delivery.
         const nextInstanceId =
-          nextRun === undefined
+          astra?.instanceId ??
+          (nextRun === undefined
             ? projection.thread.providerInstanceId
-            : queuedRunModelSelection(projection, nextRun).instanceId;
+            : queuedRunModelSelection(projection, nextRun).instanceId);
+        if (astra && nextRun) {
+          const refusal = yield* astraHold(thread.projectId);
+          if (refusal)
+            return yield* new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause: refusal,
+            });
+        }
         // A manual start only honors a usage limit on the latest executed run.
         const latest = latestExecutedRun(runs);
         if (latest?.status === "failed" && latest.providerInstanceId === nextInstanceId) {
@@ -19166,7 +19257,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           if (
             cause._tag === "OrchestratorThreadAboveModeLimitError" ||
             cause._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
-            cause._tag === "OrchestratorSteerBlockedByQuestionError"
+            cause._tag === "OrchestratorSteerBlockedByQuestionError" ||
+            (cause._tag === "OrchestratorDispatchError" && isRecoveryAdmissionPending(cause.cause))
           ) {
             return yield* cause;
           }
