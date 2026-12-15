@@ -59,7 +59,9 @@ state folder go first, best rank first, along with work they launched; a task tr
 can write that file. Threads listed in `resource-limits/standing.json` don't wait at
 all unless memory is critical, and are interrupted last when it is; a watcher that
 hands one thread short jobs as they arrive can write that file. Choose **Resume** in
-a thread's composer to start its held work now, including the rest of its queue.
+a thread's composer to start its held work now. The rest of that thread's queue then
+starts on its own while the machine has room, and waits like other held work when it
+doesn't.
 To find out why held work hasn't started, read `resource-limits/passes.json` in the
 same folder: it records T3's recent checks, what was waiting, what started, and why
 nothing did.
@@ -90,7 +92,8 @@ While paused, work from agents, delegated tasks and scheduled tasks waits in its
 thread's queue, even after a restart, until you resume. A message you type afterwards
 still starts its own thread, and **Resume** still starts one thread's held work by hand.
 Either counts as yours, so `stop all` doesn't interrupt it unless you send it again
-afterwards. What you queued before the pause waits with the rest. The pause has no time limit, and overrides
+afterwards. After a **Resume**, the rest of that thread's queue keeps going while the
+machine has room. What you queued before the pause waits with the rest. The pause has no time limit, and overrides
 `launch anyway` and the limits being switched off. Other tools can set it by writing
 `resource-limits/pause.json` under T3's state folder.
 

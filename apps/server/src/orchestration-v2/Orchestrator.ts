@@ -19053,6 +19053,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
     if (command.type === "queue.resume" || command.type === "queued-run.start") {
+      yield* limitsAdmission.startedByHand(command.commandId, storedEvents, receipt.acceptedAt); // fork: limits, see FORK.md.
       yield* mapDispatchError(command)(
         startNextQueuedRun(command.threadId, {
           userStarted: true,
@@ -19341,7 +19342,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (command.type === "thread.runtime-mode.set" && runtimeModeCeiling !== undefined)
     ) {
       if (command.type !== "thread.runtime-mode.set") {
-        yield* limitsAdmission.startedByHand(command.commandId, committed.storedEvents); // fork: limits, see FORK.md.
+        // fork: limits, see FORK.md.
+        yield* limitsAdmission.startedByHand(
+          command.commandId,
+          committed.storedEvents,
+          committed.receipt.acceptedAt,
+        );
       }
       yield* mapDispatchError(command)(
         startNextQueuedRun(command.threadId, {

@@ -20,7 +20,7 @@ import {
   type Provenance,
   withResumes,
 } from "./policy.ts";
-import { ResourceLimits } from "./ResourceLimits.ts";
+import { liveState, ResourceLimits } from "./ResourceLimits.ts";
 
 type RunUpdated = Omit<Extract<OrchestrationV2DomainEvent, { readonly type: "run.updated" }>, "id">;
 type TurnItemUpdated = Omit<
@@ -157,15 +157,18 @@ export const makeLimitsAdmission = Effect.gen(function* () {
     if (moved !== undefined)
       return yield* hold(run, { ...run, queueHeld: true }, moved, input.ordinal);
     if (input.admitted === true || message === undefined) return undefined;
-    const { pause, resumed } = yield* resourceLimits.read;
+    const snapshot = yield* resourceLimits.read;
+    // Her Resume started the first run itself. The rest of that queue starts on its own only with room for it, so a
+    // resumed queue doesn't keep starting as memory or CPU runs out.
+    const roomy = liveState(snapshot, yield* Clock.currentTimeMillis) === "ok";
     // While every agent is paused, only what she has typed or resumed since counts, and what's ahead of it goes first.
     const alicesQueue = projection.runs.some(
       (candidate) =>
         candidate.status === "queued" &&
         hersToRun(
           projection.messages.find((item) => item.id === candidate.userMessageId),
-          resumed.get(candidate.id),
-          pause,
+          roomy ? snapshot.resumed.get(candidate.id)?.at : undefined,
+          snapshot.pause,
         ),
     );
     if (alicesQueue) return undefined;
@@ -202,23 +205,27 @@ export const makeLimitsAdmission = Effect.gen(function* () {
   });
 
   /**
-   * Resume or Send now: the queued runs it released count as hers from now (`hersToRun`), so the rest of the queue
-   * isn't held behind the first, and Stop now's sweep leaves them alone unless it's asked for again after. The
-   * governor's releases dispatch the same command under its own `limits:` IDs, and stay the agents'.
+   * Resume or Send now: the queued runs it released count as hers from when T3 accepted it (`hersToRun`), so the rest
+   * of the queue isn't held behind the first while there's room, and Stop now's sweep leaves them alone unless it's
+   * asked for again after. The governor's releases dispatch the same command under its own `limits:` IDs, and stay
+   * the agents'. A replayed command records again, in case its first try stopped short of it.
    */
   const startedByHand = Effect.fn("LimitsAdmission.startedByHand")(function* (
     commandId: CommandId,
     events: ReadonlyArray<OrchestrationV2StoredEvent>,
+    acceptedAt: DateTime.Utc,
   ) {
     if (commandId.startsWith("limits:")) return;
-    const runIds = events.flatMap(({ event }) =>
-      event.type === "run.updated" && event.payload.status === "queued" ? [event.payload.id] : [],
+    const runs = events.flatMap(({ event }) =>
+      event.type === "run.updated" && event.payload.status === "queued"
+        ? [{ runId: event.payload.id, threadId: event.payload.threadId }]
+        : [],
     );
-    if (runIds.length === 0) return;
-    const now = yield* Clock.currentTimeMillis;
+    if (runs.length === 0) return;
+    const at = DateTime.toEpochMillis(acceptedAt);
     yield* resourceLimits.update((snapshot) => ({
       ...snapshot,
-      resumed: withResumes(snapshot.resumed, runIds, now),
+      resumed: withResumes(snapshot.resumed, runs, at),
     }));
   });
 

@@ -465,7 +465,7 @@ export function deriveResumableRunId(
       latestRootProviderFailure(run, projection.turnItems)?.class === "usage_limit");
   if (!resumable) return null;
   // fork: limits, see FORK.md. Resume starts work the limits or a pause hold, as their notice says, not a new turn.
-  if (run.status === "interrupted" && heldByLimits(projection)) return null;
+  if (run.status === "interrupted" && heldByLimits(projection, run.id)) return null;
   // Without native resume the server can only resend a message the provider never received.
   if (
     runProviderSession(projection, run)?.capabilities.turns.supportsNativeResume === false &&
@@ -476,12 +476,31 @@ export function deriveResumableRunId(
   return run.id;
 }
 
-function heldByLimits(projection: Pick<ThreadStructure, "runs" | "turnItems">) {
-  const notices = new Set<string>(projection.turnItems.map((item) => item.id));
-  return projection.runs.some(
-    (run) =>
-      run.status === "queued" && run.queueHeld === true && notices.has(limitsHoldNoticeId(run.id)),
-  );
+/**
+ * Whether the limits hold the queue now: a held run carries their notice, written after the stopped turn's Stop. A
+ * notice from before it is left from an earlier hold, so the queue waits on that Stop, and Resume continues the turn.
+ */
+function heldByLimits(
+  projection: Pick<ThreadStructure, "runs" | "turnItems">,
+  stoppedRunId: RunId,
+) {
+  const notices = new Map<string, number>();
+  let stoppedAt = -1;
+  for (const item of projection.turnItems) {
+    notices.set(item.id, item.ordinal);
+    if (item.type === "run_interrupt_request" && item.runId === stoppedRunId) {
+      stoppedAt = Math.max(stoppedAt, item.ordinal);
+    }
+  }
+  return projection.runs.some((run) => {
+    const notice = notices.get(limitsHoldNoticeId(run.id));
+    return (
+      run.status === "queued" &&
+      run.queueHeld === true &&
+      notice !== undefined &&
+      notice > stoppedAt
+    );
+  });
 }
 
 function runProviderSession(

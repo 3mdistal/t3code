@@ -1004,12 +1004,22 @@ Users read about it in the Memory and CPU limits section of `docs/user/remote-ac
     made an empty "Resumed thread" turn instead of starting the work Stop now held, and Stop now, renewed every 15 to
     27 s by a leftover job, interrupted each one. So the composer's Resume, on web and both mobile apps, starts the
     held queue when a held run carries the limits' notice (`limitsHoldNoticeId`, read by `deriveResumableRunId`),
-    rather than continuing the interrupted turn; a queue only Stop holds, or a usage-limited run, still continues
-    first. The queued runs a Resume releases are remembered with its time in `LimitsSnapshot.resumed`
-    (`startedByHand`, in memory, the newest 200), since a Resume writes no message and a message can't exist without
-    its own run. Admission then holds none of that queue, and Stop now's sweep spares a thread whose latest turn she
-    resumed since its `at`, so a Stop now asked for after her Resume still stops it. The governor's releases use the
-    same command under `limits:` IDs and don't count. A restart forgets the record; its run is gone by then anyway.
+    rather than continuing the interrupted turn. The notice has to be newer than that turn's Stop: one left from an
+    earlier hold, after which she stopped the turn herself, means only her Stop holds the queue now. A queue only Stop
+    holds, or a usage-limited run, still continues first.
+  - The queued runs a Resume releases are remembered with the time T3 accepted it, from its receipt, in
+    `LimitsSnapshot.resumed` (`startedByHand`), since a Resume writes no message and a message can't exist without its
+    own run. A replayed Resume records again. Stop now's sweep spares a running run she resumed since its `at`, looked
+    up by the run itself, not by her latest message, which can be a newer one she sent before. A Stop now asked for
+    after her Resume was accepted still stops it, even while the Resume is still committing; one in the same
+    millisecond doesn't, as for a message she types then. Admission lets the rest of that queue start on its own only
+    while the machine is under its limits (`liveState` is ok), paused or not; with no room it waits like other held
+    work. The governor's releases use the same command under `limits:` IDs and don't count.
+  - The record is saved in `state.json` (`resumed`) within a second, and `ResourceLimits` reads it back when it's
+    built, since a run she resumed can still be queued, or resent because its provider never took it, after a restart,
+    and admission and the sweep look it up again. Each pass forgets a run once it has ended, or its thread can't be
+    read. A restart continuation is a new run, so it isn't covered, and a queue recovery holds again needs Resume
+    again, as upstream's does.
   - Resuming goes through the normal line: one thread at a time, board rank first, under the memory limits.
   - Set it from any thread by typing `pause all`, `stop all` or `resume all` as the whole message. Only a message
     Alice types herself counts. The model never sees it, and it asks for no thread title: `pauseOrderMessage` sets the switch, and `dispatchMessage`
@@ -1037,8 +1047,8 @@ Users read about it in the Memory and CPU limits section of `docs/user/remote-ac
   - A subagent launch the hook refused can reach the inbox after its turn ended, so the inbox is matched against
     idle sessions as well as running ones.
 - teenylilconfig's memory gate and task wake share the governor's files under `<stateDir>/resource-limits/`:
-  - `state.json`: state, readings, waiting threads, recent release times, and each running session's thread and
-    "launch anyway". It's rewritten every pass, so a stale file means T3 isn't guarding.
+  - `state.json`: state, readings, waiting threads, recent release times, the runs Alice resumed, and each running
+    session's thread and "launch anyway". It's rewritten every pass, so a stale file means T3 isn't guarding.
   - `off.json`: `memgate off` writes `{ at, until }` in epoch ms. It switches the limits off for at most a day.
   - `pause.json`: `{ version: 1, mode, at }`, where `mode` is `finish` or `stop`. T3, `memgate pause|stop|resume` and
     task wake's board switch all write it, and removing it resumes. A malformed file counts as no pause. While it's
@@ -1100,8 +1110,6 @@ Users read about it in the Memory and CPU limits section of `docs/user/remote-ac
   - The interrupt and the note are separate dispatches, so a child that finalizes between them could give its parent
     a false "[interrupted]". A Codex turn waiting on Alice keeps its question and may keep a background command, since
     only an interrupt ends those.
-  - The limits' notice stays on a run after they release it, so if Alice later stops the turn ahead of it herself,
-    Resume starts that queue instead of continuing her stopped turn.
   - A held thread whose start keeps failing is tried again every pass, and in board-rank order everything behind
     it waits meanwhile. `passes.json` shows it as `start failed`.
   - A crash less than a second after a run is held can lose its place in the line. **Resume** still starts it. A

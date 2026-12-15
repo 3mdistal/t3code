@@ -48,8 +48,6 @@ export const TIMING = {
   // Stop now keeps stopping turns this long, for any that were just starting when it was set. After that a turn
   // that's running got there through Alice, by her answer or her Resume.
   stopSweepMs: 30_000,
-  // The runs Alice started by hand that are remembered as hers; a queue is rarely more than a few deep.
-  maxResumes: 200,
   // A command's shell can take a moment to die after an interrupt, so what it left running is looked for this often,
   // for this long.
   orphanCheckMs: 2_000,
@@ -408,18 +406,35 @@ export function hersToRun(
   );
 }
 
-/** The runs started by hand, with these added at `at`, keeping the newest `TIMING.maxResumes`. */
+/** A queued run Alice started by hand with Resume or Send now: its thread, and when T3 accepted her command. */
+export interface ResumedRun {
+  readonly threadId: ThreadId;
+  readonly at: number;
+}
+
+/** The runs started by hand, with these added at `at`. The governor forgets each once its run has ended. */
 export function withResumes(
-  resumed: ReadonlyMap<RunId, number>,
-  runIds: ReadonlyArray<RunId>,
+  resumed: ReadonlyMap<RunId, ResumedRun>,
+  runs: ReadonlyArray<{ readonly runId: RunId; readonly threadId: ThreadId }>,
   at: number,
-): ReadonlyMap<RunId, number> {
+): ReadonlyMap<RunId, ResumedRun> {
   const next = new Map(resumed);
-  for (const runId of runIds) {
-    next.delete(runId);
-    next.set(runId, at);
-  }
-  return new Map([...next].slice(-TIMING.maxResumes));
+  for (const { runId, threadId } of runs) next.set(runId, { threadId, at });
+  return next;
+}
+
+/** `state.json`'s `resumed`, as `{ [runId]: { threadId, at } }`, skipping malformed entries. */
+export function savedResumes(saved: unknown): ReadonlyMap<RunId, ResumedRun> {
+  const entries = (saved as { readonly resumed?: unknown } | null)?.resumed;
+  if (typeof entries !== "object" || entries === null) return new Map();
+  return new Map(
+    Object.entries(entries).flatMap(([runId, entry]) => {
+      const { threadId, at } = (entry ?? {}) as Record<string, unknown>;
+      return typeof threadId === "string" && typeof at === "number"
+        ? [[runId as RunId, { threadId: threadId as ThreadId, at }] as const]
+        : [];
+    }),
+  );
 }
 
 /** Whether a message contains the phrase as whole words, ignoring case, punctuation and spacing. */
