@@ -19,6 +19,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
+import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -210,18 +211,14 @@ const ADMITTED: Admission = { admitted: true };
 
 /** Who pressed Stop now: T3 when it wrote the `at` itself, otherwise something outside it. */
 interface OutsideStops {
-  /** The Stop now `at` last read from the file, already accounted for; null when the file holds none. */
+  /** The Stop now `at` last read from or written to the file, already accounted for; null when it holds none. */
   readonly onDisk: number | null;
-  /** Stop nows T3 is writing or has written and no read has seen yet. */
-  readonly ours: ReadonlyArray<number>;
   /** When each Stop now from outside T3 was first read, within the streak window. */
   readonly pressedAt: ReadonlyArray<number>;
   /** The streak has been logged; cleared once it ends. */
   readonly warned: boolean;
 }
 
-// Each `setPause` reads the file first, which sees T3's previous write, so only a few are ever unseen.
-const MAX_OWN_STOPS = 16;
 // Telling a thread again is harmless, so the oldest are forgotten past this.
 const MAX_TOLD_THREADS = 256;
 
@@ -333,7 +330,6 @@ const make = Effect.fn("makeResourceLimits")(function* () {
   // restart. The count and the threads told start over with each start.
   const outsideStops = yield* Ref.make<OutsideStops>({
     onDisk: initialPause?.mode === "stop" ? initialPause.at : null,
-    ours: [],
     pressedAt: [],
     warned: false,
   });
@@ -435,8 +431,7 @@ const make = Effect.fn("makeResourceLimits")(function* () {
     if (pause === null) yield* Effect.sync(() => told.clear());
     const started = yield* Ref.modify(outsideStops, (current) => {
       const stopAt = pause?.mode === "stop" ? pause.at : null;
-      const pressed =
-        stopAt !== null && stopAt !== current.onDisk && !current.ours.includes(stopAt);
+      const pressed = stopAt !== null && stopAt !== current.onDisk;
       const recent = recentOutsideStops(current.pressedAt, now);
       // A streak that has thinned out ends here, even when this read starts the next one.
       const warned = current.warned && outsideStopStreak(recent, now) !== null;
@@ -446,7 +441,6 @@ const make = Effect.fn("makeResourceLimits")(function* () {
         streak !== null && !warned ? streak : null,
         {
           onDisk: stopAt,
-          ours: current.ours.filter((at) => at !== stopAt),
           pressedAt,
           warned: streak !== null,
         },
@@ -482,21 +476,27 @@ const make = Effect.fn("makeResourceLimits")(function* () {
       }
     });
 
-  const refreshPause = readPause.pipe(
+  // The sweep and the pass both read the switch. A read that finished after a later one would pass off an `at`
+  // already accounted for as a new press, so every read, and `setPause` from its read through its write, take turns.
+  const switchLock = yield* Semaphore.make(1);
+
+  const readSwitch = readPause.pipe(
     Effect.tap((pause) => Ref.update(snapshot, (latest) => ({ ...latest, pause }))),
     Effect.tap(followOutsideStops),
   );
+
+  const refreshPause = switchLock.withPermits(1)(readSwitch);
 
   const setPause = Effect.fn("ResourceLimits.setPause")(function* (order: PauseOrder) {
     if ((yield* Ref.get(snapshot)).limits === null) {
       return { supported: false, saved: false, wasPaused: false };
     }
     // Read as every other read is, so a Stop now from outside that this replaces is still counted.
-    const saved = yield* refreshPause;
+    const saved = yield* readSwitch;
     const wasPaused = saved !== null;
     if (order === "resume") {
       yield* fs.remove(pauseFile).pipe(Effect.ignore);
-      const left = yield* refreshPause;
+      const left = yield* readSwitch;
       return { supported: true, saved: left === null, wasPaused };
     }
     // Asking to pause again keeps the start, so what Alice has typed since still counts as written during the
@@ -505,25 +505,17 @@ const make = Effect.fn("makeResourceLimits")(function* () {
       order === "finish" && saved?.mode === "finish"
         ? saved
         : { mode: order, at: yield* Clock.currentTimeMillis };
-    // Known before the file is written, so a read of the switch in between doesn't take it for a press from outside.
-    const ownStop = pause.mode === "stop" ? pause.at : null;
-    if (ownStop !== null) {
-      yield* Ref.update(outsideStops, (current) => ({
-        ...current,
-        ours: [...current.ours, ownStop].slice(-MAX_OWN_STOPS),
-      }));
-    }
     const written = yield* writeJson(pauseFile, { version: 1, ...pause });
-    if (written) yield* Ref.update(snapshot, (latest) => ({ ...latest, pause }));
-    else if (ownStop !== null) {
-      // The rename never happened, so nothing of T3's holds that `at`.
+    if (written) {
+      yield* Ref.update(snapshot, (latest) => ({ ...latest, pause }));
+      // T3's own, so the next read doesn't take it for a press from outside.
       yield* Ref.update(outsideStops, (current) => ({
         ...current,
-        ours: current.ours.filter((at) => at !== ownStop),
+        onDisk: pause.mode === "stop" ? pause.at : null,
       }));
     }
     return { supported: true, saved: written, wasPaused };
-  });
+  }, switchLock.withPermits(1));
 
   const status = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;

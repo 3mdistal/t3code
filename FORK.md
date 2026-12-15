@@ -1014,15 +1014,17 @@ Users read about it in the Memory and CPU limits section of `docs/user/remote-ac
   - A Stop now that keeps coming from outside T3 says so. On Dec 13 a leftover `launchctl submit` job on the Mac ran
     `memgate stop` every 15 to 27 seconds for a day, and each sweep interrupted what Alice had just resumed with only
     "All agents were stopped.". T3 counts the presses it observes: a read of the file (`refreshPause`) that finds a
-    Stop now `at` other than the one it last read, and not one `setPause` wrote, is a press from outside (`memgate
-    stop`, a script, the board switch). `setPause` notes its `at` before writing the file and drops it if the write
-    fails, and reads the file the same way first, so an outside Stop now it replaces still counts. Presses that land
-    between two reads count as one, and the time given is when T3 read the last one. The Stop now in the file when T3
-    starts is a baseline nobody is credited with, since T3 may have written it before a restart, and the count and
-    the threads told live in memory, so both start over on restart. `TIMING.outsideStopCount` (3) presses within
+    Stop now `at` other than the one it last read or `setPause` last wrote is a press from outside (`memgate stop`, a
+    script, the board switch). The one-second sweep and the pass both read the file, and a read that finished after a
+    later one would count an `at` already seen again, so every read, and `setPause` from its read through its write,
+    take turns on one lock. `setPause` reads the file the same way first, so an outside Stop now it replaces still
+    counts. Presses that land between two reads count as one, and the time given is when T3 read the last one. The
+    Stop now in the file when T3 starts is a baseline nobody is credited with, since T3 may have written it before a
+    restart, and the count and the threads told live in memory, so both start over on restart. `TIMING.outsideStopCount` (3) presses within
     `TIMING.outsideStopWindowMs` (5 minutes) add a line naming the count and that time to the notice T3 already
     shows: the interrupt reason after `STOPPED_REASON`, or the hold notice after `pausedReason`. Each thread gets the
-    line once per pause, spent only once its stop or hold is written. The server logs
+    line once per pause, spent once its stop is dispatched or its hold admitted. The threads told are capped at 256, so
+    in a pause that tells more a thread can see it twice. The server logs
     `resource-limits.outside-stop-streak` once per streak, and a streak ends when fewer than 3 are left in the window.
     The presses themselves work as above: each renews Stop now's 30 seconds of sweeping.
   - `followPause` also saves the waiting list to `state.json` when it changes, because a pass saves only every 15
@@ -1106,6 +1108,10 @@ Users read about it in the Memory and CPU limits section of `docs/user/remote-ac
     only an interrupt ends those.
   - A held thread whose start keeps failing is tried again every pass, and in board-rank order everything behind
     it waits meanwhile. `passes.json` shows it as `start failed`.
+  - The streak line in a hold notice is spent when admission returns the notice, so a hold whose notice then fails to
+    be written doesn't show it, and that thread isn't told again this pause.
+  - A stop of only a thread's background work spends the streak line even when it settles by writing just the
+    interrupt request, which the timeline hides, so that thread doesn't see it this pause.
   - A crash less than a second after a run is held can lose its place in the line. **Resume** still starts it. A
     refused launch whose session has already closed stays unmatched (`resource-limits.inbox-unmatched`), with no note.
   - Mobile has no Load balancing settings, so limits are edited from web or desktop. Mobile's Resume starts held

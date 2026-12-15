@@ -95,8 +95,9 @@ queued before the pause waits with the rest. The pause has no time limit, and ov
 
 If something outside T3, such as a script or a scheduled job, sets `stop all` three or
 more times in five minutes, the notice in each thread it stops or holds says how many
-times T3 saw it and when it last did, once per thread until you resume. T3 counts only
-what it sees while it runs, and starts over when it restarts. Each time it's set, running
+times T3 saw it and when it last did, once per thread until you resume (a thread can
+see it twice if more than 256 threads are told in one pause). T3 counts only what it
+sees while it runs, and starts over when it restarts. Each time it's set, running
 turns are interrupted again, so find what keeps setting it and turn it off before you
 send `resume all`.
 

@@ -1929,6 +1929,75 @@ it.effect("P8: a streak that thins out ends, and the next one is logged again", 
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect(
+  "P8: a read of the switch that finishes late doesn't count a press from outside twice",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const file = yield* pauseFile;
+      const stopAt = (at: number) => JSON.stringify({ version: 1, mode: "stop", at });
+      // The switch in memory, so each read runs to its end before anything else does unless it's held.
+      const onDisk = yield* Ref.make(stopAt(yield* Clock.currentTimeMillis));
+      const opened = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const holdNext = yield* Ref.make(false);
+      const limits = yield* ResourceLimits.ResourceLimits.pipe(
+        Effect.provide(
+          Layer.fresh(ResourceLimits.layer).pipe(
+            Layer.provide(
+              Layer.succeed(FileSystem.FileSystem, {
+                ...fs,
+                readFileString: (path, encoding) =>
+                  path !== file
+                    ? fs.readFileString(path, encoding)
+                    : Effect.gen(function* () {
+                        const text = yield* Ref.get(onDisk);
+                        if (yield* Ref.getAndSet(holdNext, false)) {
+                          yield* Deferred.succeed(opened, undefined);
+                          yield* Deferred.await(release);
+                        }
+                        return text;
+                      }),
+              }),
+            ),
+            Layer.provide(Layer.succeed(HostProcess.Platform, "win32")),
+            Layer.provide(Layer.succeed(ResourceLimits.TotalMemoryBytes, 128 * GiB)),
+          ),
+        ),
+      );
+      const pressFromOutside = Effect.gen(function* () {
+        yield* TestClock.adjust(1_000);
+        yield* Ref.set(onDisk, stopAt(yield* Clock.currentTimeMillis));
+      });
+
+      const logs = yield* logged(
+        Effect.gen(function* () {
+          // One read has the file's old text when the press lands and another read starts.
+          yield* Ref.set(holdNext, true);
+          const late = yield* Effect.forkChild(limits.refreshPause);
+          yield* Deferred.await(opened);
+          yield* pressFromOutside;
+          const next = yield* Effect.forkChild(limits.refreshPause);
+          yield* Effect.yieldNow;
+          yield* Deferred.succeed(release, undefined);
+          yield* Fiber.join(late);
+          yield* Fiber.join(next);
+          yield* limits.refreshPause;
+        }),
+      );
+      const thread = ThreadId.make("thread:p8:late-read");
+      assert.notInclude(logs, STREAK_LOG);
+      assert.isUndefined(yield* limits.outsideStopNotice(thread));
+
+      // That press counted once: two more make three.
+      for (let press = 0; press < 2; press += 1) {
+        yield* pressFromOutside;
+        yield* limits.refreshPause;
+      }
+      assert.include(yield* limits.outsideStopNotice(thread), "pressed 3 times");
+    }).pipe(Effect.provide(layerTest)),
+);
+
 /** This server, a provider, a server the provider keeps, a command's shell, and what the shell started. */
 const SERVER = process.pid;
 const row = (pid: number, parentPid: number, name = "a.exe") => ({
