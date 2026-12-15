@@ -1,3 +1,4 @@
+import { AstraPolicy, astraCodexArgs } from "../../provider/AstraPolicy.ts"; // fork: see FORK.md.
 import { pipe } from "effect/Function";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { brokenRuntimeError } from "../../provider/providerCompatibility.ts";
@@ -2288,7 +2289,10 @@ export const layerAppServerClientFactory: Layer.Layer<
         }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
         const { command, unit } = yield* makeCodexAppServerSpawnCommand({
           command: binaryPath,
-          args,
+          args:
+            (yield* AstraPolicy)?.instanceId === input.instanceId
+              ? [...args, ...astraCodexArgs(input.settings.setupMode === "managed")]
+              : args, // fork: see FORK.md.
           env: environment,
           threadId: input.threadId,
         }).pipe(Effect.provideService(AgentScope, agentScope));
@@ -2483,6 +2487,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           settings: resolvedRuntime?.config ?? adapterOptions.settings,
           environment: resolvedRuntime?.environment ?? adapterOptions.environment,
         });
+        const astra = yield* AstraPolicy; // fork: see FORK.md.
         const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
         const codexZone = codexTimeZone(resolvedRuntime?.environment ?? adapterOptions.environment);
         const additionalContextByThread = yield* Ref.make(
@@ -8439,6 +8444,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             context.promptPending === false &&
             Option.isSome(decodeLateInterrupt(message));
           if (code !== "serverOverloaded" && !lateInterrupt) return false;
+          // fork: this adapter-local retry bypasses account admission. See FORK.md.
+          if (astra) return false;
           const reason = lateInterrupt ? "lateInterrupt" : "capacity";
           const maxAttempts = lateInterrupt ? 1 : CODEX_CAPACITY_MAX_RETRIES;
 
@@ -8939,6 +8946,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     turnInput.runtimePolicy,
                     mcpServerNames,
                   ),
+                  ...(astra ? { modelSelection: astra } : {}), // fork: see FORK.md.
                   reasoningEffort: codexReasoningEffort(models, turnInput.modelSelection),
                 }),
               }).pipe(withAppServerDeadline("thread/resume"));
@@ -9471,7 +9479,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         ) {
           const serviceTier =
             adapterOptions.resolveRuntime === undefined
-              ? getCodexServiceTierOptionValue(modelSelection)
+              ? getCodexServiceTierOptionValue(astra ?? modelSelection) // fork: see FORK.md.
               : undefined;
           if (serviceTier === undefined) return;
           const applied = yield* client

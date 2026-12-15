@@ -1,3 +1,6 @@
+import { modelSelectionsEqual } from "@t3tools/shared/model"; // fork: see FORK.md.
+import { AstraPolicy, astraRefusal } from "../provider/AstraPolicy.ts"; // fork: see FORK.md.
+import { ProviderPoolCatalog } from "./ProviderPoolCatalog.ts"; // fork: see FORK.md.
 import { writeClaudeWakeCancellationNotices } from "./ClaudeWakeCancellation.ts"; // fork: see FORK.md.
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -522,6 +525,9 @@ export const layerWithOptions = (
   Layer.effect(
     ProviderSessionManagerV2,
     Effect.gen(function* () {
+      // fork: see FORK.md.
+      const astra = yield* AstraPolicy;
+      const catalog = yield* ProviderPoolCatalog;
       const registry = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
       const fileSystem = yield* FileSystem.FileSystem;
       const mcpSessionRegistry = yield* McpSessionRegistry.McpSessionRegistry;
@@ -576,12 +582,13 @@ export const layerWithOptions = (
       const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
       // Read live: Codex per turn (its shared session outlives a toggle), Claude per query.
       // Unreadable settings keep it off.
-      const promptSuggestionsEnabled = Option.isNone(serverSettings)
-        ? Effect.succeed(false)
-        : serverSettings.value.getSettings.pipe(
-            Effect.map((settings) => settings.promptSuggestionsEnabled),
-            Effect.orElseSucceed(() => false),
-          );
+      const promptSuggestionsEnabled =
+        astra || Option.isNone(serverSettings) // fork: low-effort samples bypass dispatch. See FORK.md.
+          ? Effect.succeed(false)
+          : serverSettings.value.getSettings.pipe(
+              Effect.map((settings) => settings.promptSuggestionsEnabled),
+              Effect.orElseSucceed(() => false),
+            );
       // Labs flag, read live: Codex picks it up when a thread loads, the others at once.
       const backgroundCompactionEnabled = Option.isNone(serverSettings)
         ? Effect.succeed(false)
@@ -2803,7 +2810,7 @@ export const layerWithOptions = (
         const busyTurn = <E>(
           input: Pick<
             ProviderAdapter.ProviderAdapterV2TurnInput,
-            "threadId" | "providerThread" | "runOrdinal" | "runId"
+            "threadId" | "providerThread" | "runOrdinal" | "runId" | "modelSelection" // fork: see FORK.md.
           >,
           run: () => Effect.Effect<void, E>,
         ) =>
@@ -2852,7 +2859,32 @@ export const layerWithOptions = (
                         ),
                   ),
                 ),
-                run,
+                // fork: last check for starts, resumes and compactions, including reused sessions. See FORK.md.
+                astra
+                  ? () =>
+                      Effect.gen(function* () {
+                        const refusal =
+                          runtime.driver !== "codex" ||
+                          runtime.instanceId !== astra.instanceId ||
+                          !modelSelectionsEqual(astra, input.modelSelection)
+                            ? "The session does not match the Astra policy."
+                            : astraRefusal(
+                                astra,
+                                yield* catalog.getPublishedProviders,
+                                DateTime.toEpochMillis(yield* DateTime.now),
+                              );
+                        if (refusal)
+                          return yield* new ProviderAdapter.ProviderAdapterTurnStartError({
+                            driver: runtime.driver,
+                            threadId: input.threadId,
+                            providerThreadId: input.providerThread.id,
+                            runId: input.runId,
+                            cause: refusal,
+                            refusedBeforePrompt: true,
+                          });
+                        return yield* run();
+                      })
+                  : run,
                 (_, exit) =>
                   Exit.isFailure(exit)
                     ? observeActivity(
