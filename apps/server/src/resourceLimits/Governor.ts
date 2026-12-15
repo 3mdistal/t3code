@@ -8,6 +8,7 @@ import {
   type ResourceLimitsPause,
   type ThreadId,
 } from "@t3tools/contracts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -22,8 +23,11 @@ import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { heldRunRecordFilter } from "../mcp/heldRuns.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
+import { queuedRunsInDeliveryOrder } from "../orchestration-v2/QueuedRunOrder.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { HostReadings } from "./HostReadings.ts";
@@ -53,6 +57,7 @@ import {
   nextState,
   offUntil,
   orphanedProcesses,
+  placeInLine,
   priorityRanks,
   type ProcessRow,
   releaseDue,
@@ -66,6 +71,7 @@ import {
   stoppedWorkNoteQueued,
   TIMING,
   withDescendants,
+  withPlaceInLine,
   writtenDuringPause,
 } from "./policy.ts";
 import { ProcessTree } from "./ProcessTree.ts";
@@ -164,6 +170,8 @@ export const make = Effect.fn("makeResourceLimitsGovernor")(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
   const processTree = yield* ProcessTree;
+  const eventSink = yield* EventSink.EventSinkV2;
+  const ids = yield* IdAllocator.IdAllocatorV2;
   const notedProcesses = yield* Ref.make(NOTHING_NOTED);
   const environment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
 
@@ -185,6 +193,8 @@ export const make = Effect.fn("makeResourceLimitsGovernor")(function* () {
   const record = yield* makePassRecord(files.passes);
 
   const firstPassPending = yield* Ref.make(true);
+  // Each thread whose hold notice shows its place in line, by what it shows, so an unchanged place costs no read.
+  const placed = yield* Ref.make<ReadonlyMap<ThreadId, string>>(new Map());
   const savedWaiting = yield* Ref.make("");
   const memory = yield* Ref.make<Memory>({
     cpuWindow: [],
@@ -637,6 +647,58 @@ export const make = Effect.fn("makeResourceLimitsGovernor")(function* () {
         })
       : Effect.succeed(true);
 
+  /**
+   * Puts a place in line ahead of the hold notice on the thread's first held run, the one that starts when it's
+   * released, or takes it off when `place` is null. The notice is rewritten in place, and only while that run is
+   * still held and the notice still says what was read, so a newer hold's notice stays as admission wrote it.
+   */
+  const showPlace = Effect.fn("ResourceLimitsGovernor.showPlace")(function* (
+    threadId: ThreadId,
+    place: string | null,
+  ) {
+    const { runs } = yield* projections.getThreadRecords(threadId, ["runs"]);
+    const queue = runs.filter((run) => run.status === "queued" && run.queueHeld === true);
+    const records = yield* projections.getThreadRecords(
+      threadId,
+      ["messages", "turnItems"],
+      heldRunRecordFilter(queue),
+    );
+    const run = queuedRunsInDeliveryOrder({ runs: queue, messages: records.messages })[0];
+    if (run === undefined) return;
+    const noticeId = IdAllocator.derive.runSignalTurnItem({ runId: run.id, signal: "limits-hold" });
+    const notice = records.turnItems.find((item) => item.id === noticeId);
+    if (notice?.type !== "system_notice") return;
+    const message = withPlaceInLine(notice.message, place);
+    if (message === notice.message) return;
+    const now = yield* DateTime.now;
+    yield* eventSink.write({
+      onlyIf: Effect.gen(function* () {
+        const current = yield* projections.getTurnItem({ threadId, itemId: noticeId });
+        const stored = yield* projections.getRun(threadId, run.id);
+        return (
+          current?.type === "system_notice" &&
+          current.message === notice.message &&
+          stored?.status === "queued" &&
+          stored.queueHeld === true
+        );
+      }).pipe(Effect.orElseSucceed(() => false)),
+      events: [
+        {
+          id: yield* ids.allocate.event({ threadId }),
+          type: "turn-item.updated",
+          threadId,
+          runId: run.id,
+          ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
+          providerInstanceId: run.providerInstanceId,
+          // The line moving isn't activity, so the thread keeps its place in the sidebar.
+          cleanup: true,
+          occurredAt: now,
+          payload: { ...notice, message, updatedAt: now },
+        },
+      ],
+    });
+  });
+
   // Files any local process can write, so an oversized one counts as none.
   const readBounded = (file: string) =>
     fs.stat(file).pipe(
@@ -1012,13 +1074,62 @@ export const make = Effect.fn("makeResourceLimitsGovernor")(function* () {
             ? { due: true, why: "switched off" }
             : releaseDue({ now, lastReleaseAt, growingSince, reading, limits: effective });
     let ranks: number | null = null;
+    // The line moves, at least one start every `releaseSpacingMs`, while nothing but the spacing holds it.
+    const moving = state === "ok" && pause === null && !off;
+    const rest = ready.filter((item) => item !== standingNext);
+    const order =
+      off || (!release.due && !moving)
+        ? { ranked: rest.map(unranked), ranks: null }
+        : yield* byRank(rest, now);
     if (release.due) {
-      // Switched off, everything waiting goes at once.
-      const rest = ready.filter((item) => item !== standingNext);
-      const order = off ? { ranked: rest.map(unranked), ranks: null } : yield* byRank(rest, now);
       ranks = order.ranks;
+      // Switched off, everything waiting goes at once.
       for (const next of off ? order.ranked : order.ranked.slice(0, 1)) yield* start(next);
     }
+
+    // Each thread still in a moving line shows its place and when it's due, in its hold notice. Out of a moving line,
+    // the notice goes back to saying why it's held. After a restart every held thread is checked once, for places
+    // the last server left.
+    const line = moving
+      ? order.ranked.filter(({ item }) => !released.has(item.entry.threadId))
+      : [];
+    const nextAt =
+      lastReleaseAt === null ? now : Math.max(now, lastReleaseAt + TIMING.releaseSpacingMs);
+    const shown = yield* Ref.get(placed);
+    const places = new Map<ThreadId, string>();
+    for (const [index, { item }] of line.entries()) {
+      const { threadId } = item.entry;
+      const startsAt = nextAt + index * TIMING.releaseSpacingMs;
+      // A new hold writes its notice afresh, so the latest one is part of what's shown.
+      const key = `${placeInLine({ position: index + 1, startsAt, at: 0 })}@${item.entry.lastHeldAt}`;
+      places.set(threadId, key);
+      if (shown.get(threadId) === key) continue;
+      yield* record.phase("place-in-line", { threadId });
+      yield* showPlace(threadId, placeInLine({ position: index + 1, startsAt, at: now })).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("resource-limits.place-failed", { threadId, cause }).pipe(
+            Effect.andThen(Effect.sync(() => places.delete(threadId))),
+          ),
+        ),
+      );
+    }
+    const unplace = firstPass
+      ? held.map((item) => item.entry.threadId)
+      : [...shown.keys()].filter((threadId) =>
+          held.some((item) => item.entry.threadId === threadId),
+        );
+    for (const threadId of unplace) {
+      if (places.has(threadId) || released.has(threadId)) continue;
+      yield* record.phase("place-in-line", { threadId });
+      yield* showPlace(threadId, null).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("resource-limits.place-failed", { threadId, cause }).pipe(
+            Effect.andThen(Effect.sync(() => places.set(threadId, ""))),
+          ),
+        ),
+      );
+    }
+    yield* Ref.set(placed, places);
 
     // A move under way takes its next step, and what's sent to a moved thread goes there, even during Pause all,
     // which uses no agent here. While this machine holds work and isn't paused, the best-ranked held thread that has

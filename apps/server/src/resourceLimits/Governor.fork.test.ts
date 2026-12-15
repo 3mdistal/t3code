@@ -21,6 +21,7 @@ import {
   ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
@@ -58,7 +59,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as Governor from "./Governor.ts";
 import * as Overflow from "./Overflow.ts";
 import { makePassRecord, MAX_PASSES, PHASE_WRITE_MS } from "./PassRecord.ts";
-import { GiB, type HostReading, type ProcessRow, TIMING } from "./policy.ts";
+import { GiB, type HostReading, placeInLine, type ProcessRow, TIMING } from "./policy.ts";
 import { ProcessTree } from "./ProcessTree.ts";
 import * as ResourceLimits from "./ResourceLimits.ts";
 
@@ -100,6 +101,7 @@ const layerTestWith = (settings: Parameters<typeof ServerSettings.layerTest>[0] 
     Layer.provideMerge(ServerSettings.layerTest(settings)),
     Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
     Layer.provideMerge(layerLimits),
+    Layer.provideMerge(IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer))),
     // The same per-thread lock the orchestrator takes, by layer memoization, as the server shares it with the mover.
     Layer.provideMerge(ThreadCommandExecutor.layer),
     Layer.provideMerge(
@@ -2811,6 +2813,114 @@ it.effect(
       assert.include(note?.text, "a reviewer");
       assert.deepEqual(yield* runs(threadId), ["interrupted", "queued:held"]);
     }).pipe(Effect.provide(layerTest)),
+);
+
+/** The thread's hold notice, with when it was last written. */
+const holdNotice = (threadId: ThreadId) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const notice = (yield* orchestrator.getThreadProjection(threadId)).turnItems.find(
+      (item) => item.type === "system_notice",
+    );
+    if (notice?.type !== "system_notice") return assert.fail(`${threadId} has no hold notice`);
+    return notice;
+  });
+
+it.effect(
+  "P10: after a resume, each held thread's notice shows its place and when it's due, and moves up",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const governor = yield* makeGovernor;
+      const [a, b, c, d] = ["a", "b", "c", "d"].map((name) =>
+        ThreadId.make(`thread:p10:${name}`),
+      ) as [ThreadId, ThreadId, ThreadId, ThreadId];
+      yield* Effect.forEach([a, b, c, d], createThread);
+      yield* governor.pass(yield* comfortable);
+      yield* writePause("stop");
+      yield* governor.followPause;
+      for (const threadId of [a, b, c, d]) {
+        yield* send(threadId, "agent work", agent);
+        yield* TestClock.adjust("1 second");
+      }
+      const held = (yield* holdNotice(d)).message;
+      assert.match(held, /^Held at .* because all agents were paused\./);
+
+      // The oldest starts at once, and the rest show their places, 90 s apart from then.
+      yield* removePause;
+      const resumedAt = yield* Clock.currentTimeMillis;
+      yield* governor.pass(yield* recovered);
+      const place = (position: number, at: number, lastRelease: number) =>
+        placeInLine({
+          position,
+          startsAt: lastRelease + position * TIMING.releaseSpacingMs,
+          at,
+        });
+      const shows = (message: string, expected: string | null) =>
+        expected === null
+          ? assert.match(message, /^Held at .* because all agents were paused\./)
+          : assert.isTrue(
+              message.startsWith(`${expected} Held at `) &&
+                message.includes("because all agents were paused."),
+              message,
+            );
+      assert.deepEqual(yield* runs(a), ["starting"]);
+      shows((yield* holdNotice(a)).message, null);
+      shows((yield* holdNotice(b)).message, place(1, resumedAt, resumedAt));
+      shows((yield* holdNotice(c)).message, place(2, resumedAt, resumedAt));
+      shows((yield* holdNotice(d)).message, place(3, resumedAt, resumedAt));
+
+      // An unchanged place isn't written again, and a place written doesn't move the thread up the sidebar.
+      const written = (yield* holdNotice(d)).updatedAt;
+      const active = (yield* orchestrator.getThreadProjection(d)).thread.updatedAt;
+      yield* TestClock.adjust("15 seconds");
+      yield* governor.pass(yield* recovered);
+      assert.deepEqual((yield* holdNotice(d)).updatedAt, written);
+
+      // When the one ahead starts, each place behind it moves up, and the started one keeps what it showed.
+      yield* TestClock.adjust(TIMING.releaseSpacingMs - 15_000);
+      const releasedAt = yield* Clock.currentTimeMillis;
+      yield* governor.pass(yield* recovered);
+      assert.deepEqual(yield* runs(b), ["starting"]);
+      shows((yield* holdNotice(b)).message, place(1, resumedAt, resumedAt));
+      shows((yield* holdNotice(c)).message, place(1, releasedAt, releasedAt));
+      shows((yield* holdNotice(d)).message, place(2, releasedAt, releasedAt));
+      assert.deepEqual((yield* orchestrator.getThreadProjection(d)).thread.updatedAt, active);
+
+      // Once the line stops, the notices go back to saying why they're held.
+      yield* writePause("finish");
+      yield* governor.followPause;
+      yield* TestClock.adjust("15 seconds");
+      yield* governor.pass(yield* recovered);
+      shows((yield* holdNotice(c)).message, null);
+      shows((yield* holdNotice(d)).message, null);
+      assert.equal((yield* holdNotice(d)).message, held);
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("P10: a place a restart left behind comes off on the first pass that holds", () =>
+  Effect.gen(function* () {
+    const governor = yield* makeGovernor;
+    const [a, b] = ["a", "b"].map((name) => ThreadId.make(`thread:p10-restart:${name}`)) as [
+      ThreadId,
+      ThreadId,
+    ];
+    yield* Effect.forEach([a, b], createThread);
+    yield* governor.pass(yield* tight);
+    yield* send(a, "agent work", agent);
+    yield* TestClock.adjust("1 second");
+    yield* send(b, "agent work", agent);
+    yield* governor.pass(yield* recovered);
+    assert.match(
+      (yield* holdNotice(b)).message,
+      /^Waiting to start as of .*: next in line, due by about /,
+    );
+
+    const restarted = yield* makeGovernor;
+    yield* restarted.restore;
+    yield* restarted.pass(yield* critical);
+    assert.match((yield* holdNotice(b)).message, /^Held at .* over its limits/);
+  }).pipe(Effect.provide(layerTest)),
 );
 
 /** The first run of the thread there, as `t3_thread_read` reports it, or null before it has one. */

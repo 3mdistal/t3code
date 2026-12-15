@@ -873,6 +873,16 @@ Users read about it in the Memory and CPU limits section of `docs/user/remote-ac
   isn't a release: the thread keeps its place, the spacing doesn't move, no move to the linked machine starts that
   pass, and the next pass tries the same thread again, once a pass. It used to be logged as released and dropped
   from the list, which left its run held with nothing to release it.
+- While the line moves (memory fine, no pause, limits on), each held thread still in it shows its place and when it's
+  due, at the head of the hold notice on its first held run: "Waiting to start as of 10:18 PM: 2nd in line, due by
+  about 10:20 PM." On Dec 14 a thread third in line after `resume all` showed only its 8:07 PM pause notice for three
+  minutes, and Alice read it as held again. The estimate is the next release plus 90 s a place, the longest the
+  spacing allows. The governor rewrites the notice in place (`showPlace`, the same turn item and position) only when
+  the place or estimate changes, as a `cleanup` event so the thread doesn't jump up the sidebar, and only while that
+  run is still held and the notice says what it read, so a newer hold's notice isn't overwritten. Once the line stops,
+  the notice goes back to its hold reason; a released thread keeps the place it last showed, which is still true. A
+  first pass after a restart checks every held thread once, for places the last server left. `held.reason` in
+  `task_status` carries the same text.
 - A message an outside app sends for her counts as her own when the app is on the machine's
   `resourceLimits.typedInApps` list, such as `["Content"]`: there, tagging an agent in a comment starts or messages a
   thread while she waits on it, and a tag of hers was once held because the PC was over its limits. The list
@@ -1055,7 +1065,7 @@ Users read about it in the Memory and CPU limits section of `docs/user/remote-ac
     - Passes that decide the same thing share an entry (`count`, `lastPass`, `maxMs`), so quiet hours cost one
       line, rewritten at most once a minute while nothing else changes.
     - `current` is the pass under way. The pass notes its phase in memory just before each await that can block,
-      with the thread or session involved where there is one (inspecting, ranks, idle-session closes, dispatches,
+      with the thread or session involved where there is one (inspecting, ranks, idle-session closes, dispatches, places in line,
       the state file; the overflow mover's steps name none, and `moved.json` says which move is under way). A
       loop of its own writes it once that phase has lasted a second, so a stuck pass shows where and a slow disk
       can't hold up a pass. A pass the last server never finished stays as `unfinished`, with `seenAt`, when the
@@ -1105,7 +1115,7 @@ Users read about it in the Memory and CPU limits section of `docs/user/remote-ac
   Its R7 tests and O20 cover standing threads. Its D tests cover `passes.json`: a pass's decision fields and a run of repeats as one entry (D1), the phase and
   thread a stuck await shows (D2), the 1,024-entry bound and a last server's `unfinished` pass (D3), and a failed
   `queue.resume` keeping its thread in line and off the linked machine, tried once a pass (D4), and failed starts
-  kept when a switched-off pass starts more than it lists (D5).
+  kept when a switched-off pass starts more than it lists (D5). P10 covers the place in line.
 
 ### Held threads move to a linked machine (`limits:`)
 

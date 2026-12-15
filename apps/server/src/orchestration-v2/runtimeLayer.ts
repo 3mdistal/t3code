@@ -465,6 +465,8 @@ export const layerProduction = Layer.mergeAll(
       Layer.mergeAll(
         layerThreadManagementProvided,
         layerProviderSessionManagerProvided,
+        layerEventSink,
+        IdAllocator.layer,
         HostReadings.layer,
         ResourceLimitsProcessTree.layer,
       ),

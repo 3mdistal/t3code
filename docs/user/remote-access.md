@@ -60,6 +60,10 @@ can write that file. Threads listed in `resource-limits/standing.json` don't wai
 all unless memory is critical, and are interrupted last when it is; a watcher that
 hands one thread short jobs as they arrive can write that file. Choose **Resume** in
 a thread's composer to start its work now.
+While held work is starting one thread at a time, each thread still waiting shows its
+place in line and about when it starts at the top of its notice, updated as the threads
+ahead of it start. If the line stops again, the notice goes back to saying why the
+thread is held.
 To find out why held work hasn't started, read `resource-limits/passes.json` in the
 same folder: it records T3's recent checks, what was waiting, what started, and why
 nothing did.
