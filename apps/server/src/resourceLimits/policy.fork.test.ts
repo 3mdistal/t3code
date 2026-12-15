@@ -743,7 +743,7 @@ describe("pauseOrderNotice", () => {
     hour: "numeric",
     minute: "2-digit",
   });
-  const then = "Send `resume all` in any thread to start everything again.";
+  const then = "Send `resume all` in any thread on Alice's PC to start everything again.";
 
   it("says what each order did on the machine it reached, and how to undo it", () => {
     expect(pauseOrderNotice("finish", input)).toBe(
@@ -765,6 +765,9 @@ describe("pauseOrderNotice", () => {
     const unnamed = { ...input, machine: THIS_MACHINE };
     expect(pauseOrderNotice("finish", unnamed)).toMatch(/^All agents paused on this machine at /);
     expect(pauseOrderNotice("stop", unnamed)).toMatch(/^All agents stopped on this machine at /);
+    expect(pauseOrderNotice("stop", unnamed)).toContain(
+      "Send `resume all` in any thread on this machine to start everything again.",
+    );
     expect(pauseOrderNotice("resume", { ...unnamed, wasPaused: true })).toMatch(
       /^All agents resumed on this machine at /,
     );

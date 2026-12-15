@@ -554,7 +554,8 @@ export function pauseOrderNotice(
       ? `All agents resumed on ${machine} at ${clock(at)}. Held work starts on its own, one thread at a time.`
       : `Nothing was paused on ${machine}.`;
   }
-  const then = "Send `resume all` in any thread to start everything again.";
+  // An order reaches only the machine whose thread it's typed in, so the way back names that machine too.
+  const then = `Send \`resume all\` in any thread on ${machine} to start everything again.`;
   return order === "stop"
     ? `All agents stopped on ${machine} at ${clock(at)}. Running turns are being interrupted, and nothing else starts. ${then}`
     : `All agents paused on ${machine} at ${clock(at)}. Running turns finish, then nothing else starts. ${then}`;
