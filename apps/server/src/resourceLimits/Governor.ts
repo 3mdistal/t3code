@@ -387,6 +387,12 @@ export const make = Effect.fn("makeResourceLimitsGovernor")(function* () {
       { concurrency: 8 },
     );
 
+  /** Stop now's reason in a thread, which names a streak of Stop nows from outside T3 the first time it's shown there. */
+  const stoppedReason = (threadId: ThreadId) =>
+    Effect.map(limits.outsideStopNotice(threadId), (line) =>
+      line === undefined ? STOPPED_REASON : `${STOPPED_REASON} ${line}`,
+    );
+
   /** Stop now: interrupts these turns and queues the note each resumes with. */
   const stopRunningTurns = Effect.fn("ResourceLimitsGovernor.stopRunningTurns")(function* (
     turns: ReadonlyArray<RunningTurn>,
@@ -401,7 +407,7 @@ export const make = Effect.fn("makeResourceLimitsGovernor")(function* () {
           commandId: CommandId.make(`limits:stop:${runId}`),
           threadId,
           runId,
-          reason: STOPPED_REASON,
+          reason: yield* stoppedReason(threadId),
         });
         if (!interrupted) return;
         yield* Effect.logWarning("resource-limits.stopped", { threadId, runId });
@@ -467,7 +473,7 @@ export const make = Effect.fn("makeResourceLimitsGovernor")(function* () {
           type: "thread.stop",
           commandId: CommandId.make(`limits:stop-work:${shell.id}:${pause.at}`),
           threadId: shell.id,
-          reason: STOPPED_REASON,
+          reason: yield* stoppedReason(shell.id),
           stopDelegatedTasks: false,
         });
         if (!stopped) return;

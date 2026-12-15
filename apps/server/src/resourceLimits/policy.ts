@@ -48,6 +48,10 @@ export const TIMING = {
   // Stop now keeps stopping turns this long, for any that were just starting when it was set. After that a turn
   // that's running got there through Alice, by her answer or her Resume.
   stopSweepMs: 30_000,
+  // A job on Alice's Mac renewed Stop now every 15 to 27 s for a day, and each sweep looked like any other. This many
+  // Stop nows from outside T3 inside this window get a line in the notices of the threads they stop or hold.
+  outsideStopCount: 3,
+  outsideStopWindowMs: 5 * 60_000,
   // A command's shell can take a moment to die after an interrupt, so what it left running is looked for this often,
   // for this long.
   orphanCheckMs: 2_000,
@@ -525,6 +529,25 @@ export function waitingReason(input: {
 /** Why a run waits while every agent is paused. Like `waitingReason`, it stays true after the run starts. */
 export const pausedReason = (at: number) =>
   `Held at ${clock(at)} because all agents were paused. After \`resume all\`, held work starts on its own, one thread at a time: board tasks by rank, then the rest oldest first. Choose Resume to start it now.`;
+
+export interface OutsideStopStreak {
+  readonly count: number;
+  readonly lastAt: number;
+}
+
+/** The Stop nows from outside T3 seen in the window, once there are enough of them to say so; null below that. */
+export function outsideStopStreak(
+  pressedAt: ReadonlyArray<number>,
+  now: number,
+): OutsideStopStreak | null {
+  const recent = pressedAt.filter((at) => now - at < TIMING.outsideStopWindowMs);
+  if (recent.length < TIMING.outsideStopCount) return null;
+  return { count: recent.length, lastAt: Math.max(...recent) };
+}
+
+/** The line a stop or hold notice gains during a streak, at most once per thread per pause. */
+export const outsideStopLine = ({ count, lastAt }: OutsideStopStreak) =>
+  `Stop now has been pressed ${count} times in the last ${TIMING.outsideStopWindowMs / 60_000} minutes by something outside T3, such as a script or a scheduled job, most recently at ${clock(lastAt)}. If that wasn't you, find what keeps running \`memgate stop\` and stop it, then send \`resume all\`.`;
 
 const ORDER_WORDS = { finish: "pause all", stop: "stop all", resume: "resume all" } as const;
 

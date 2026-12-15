@@ -1793,6 +1793,111 @@ it.effect("P3: Stop now asked for again sweeps again, and stops what she started
   }).pipe(Effect.provide(layerTest)),
 );
 
+const interruptReasons = (threadId: ThreadId) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projection = yield* orchestrator.getThreadProjection(threadId);
+    return projection.turnItems.flatMap((item) =>
+      item.type === "run_interrupt_request" ? [item.message] : [],
+    );
+  });
+
+const STREAK_LOG = "resource-limits.outside-stop-streak";
+
+/** A thread whose agent turn runs again after each Stop now, as if Alice chose Resume once the sweep was over. */
+const stoppedAgain = Effect.fnUntraced(function* (threadId: ThreadId) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const governor = yield* makeGovernor;
+  const resumes = yield* Ref.make(0);
+  yield* createThread(threadId);
+  yield* send(threadId, "agent work", agent);
+  /** Past the last sweep, starts the thread again, presses Stop now with `press`, and returns what was logged. */
+  const stopAgain = Effect.fnUntraced(function* <E, R>(press: Effect.Effect<unknown, E, R>) {
+    yield* TestClock.adjust(TIMING.stopSweepMs + 10_000);
+    if ((yield* runs(threadId)).at(-1) === "queued:held") {
+      const count = yield* Ref.updateAndGet(resumes, (value) => value + 1);
+      yield* orchestrator.dispatch({
+        type: "queue.resume",
+        commandId: CommandId.make(`resume:${threadId}:${count}`),
+        threadId,
+      });
+    }
+    yield* press;
+    return yield* logged(governor.followPause);
+  });
+  return { governor, stopAgain };
+});
+
+it.effect(
+  "P8: Stop now pressed again and again from outside says so, once per thread per pause",
+  () =>
+    Effect.gen(function* () {
+      const worker = ThreadId.make("thread:p8:worker");
+      const fresh = ThreadId.make("thread:p8:fresh");
+      const { governor, stopAgain } = yield* stoppedAgain(worker);
+      yield* createThread(fresh);
+      const fromOutside = writePause("stop");
+
+      // Two aren't a streak.
+      const logs = [...(yield* stopAgain(fromOutside)), ...(yield* stopAgain(fromOutside))];
+      assert.deepEqual(yield* interruptReasons(worker), [
+        "All agents were stopped.",
+        "All agents were stopped.",
+      ]);
+
+      logs.push(...(yield* stopAgain(fromOutside)));
+      const third = (yield* interruptReasons(worker)).at(-1) ?? "";
+      assert.match(
+        third,
+        /^All agents were stopped\. Stop now has been pressed 3 times in the last 5 minutes by something outside T3/,
+      );
+      assert.include(third, "most recently at");
+      // A thread the streak holds is told too, in its hold notice.
+      yield* send(fresh, "agent work", agent);
+      const [held] = yield* notices(fresh);
+      assert.include(held, "because all agents were paused");
+      assert.include(held, "Stop now has been pressed 3 times");
+
+      // Once per thread per pause.
+      logs.push(...(yield* stopAgain(fromOutside)));
+      assert.equal((yield* interruptReasons(worker)).at(-1), "All agents were stopped.");
+
+      // Resuming ends the pause, so the next one says it again, with the streak still counting.
+      yield* removePause;
+      yield* governor.followPause;
+      logs.push(...(yield* stopAgain(fromOutside)));
+      assert.include((yield* interruptReasons(worker)).at(-1), "pressed 5 times");
+      assert.lengthOf(
+        logs.filter((name) => name === STREAK_LOG),
+        1,
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("P8: T3's own `stop all`, however often, isn't counted as outside", () =>
+  Effect.gen(function* () {
+    const worker = ThreadId.make("thread:p8:own-worker");
+    const orders = ThreadId.make("thread:p8:orders");
+    const fresh = ThreadId.make("thread:p8:own-fresh");
+    const { stopAgain } = yield* stoppedAgain(worker);
+    yield* Effect.forEach([orders, fresh], createThread);
+    const logs: Array<string> = [];
+    for (const words of ["stop all", "Stop all.", "STOP ALL", "stop all!"]) {
+      logs.push(...(yield* stopAgain(send(orders, words, alice))));
+    }
+    // Two from outside on top of them are still only two.
+    const fromOutside = writePause("stop");
+    logs.push(...(yield* stopAgain(fromOutside)), ...(yield* stopAgain(fromOutside)));
+
+    const reasons = yield* interruptReasons(worker);
+    assert.lengthOf(reasons, 6);
+    assert.isTrue(reasons.every((reason) => reason === "All agents were stopped."));
+    yield* send(fresh, "agent work", agent);
+    assert.notInclude((yield* notices(fresh)).join("\n"), "outside T3");
+    assert.notInclude(logs, STREAK_LOG);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 /** This server, a provider, a server the provider keeps, a command's shell, and what the shell started. */
 const SERVER = process.pid;
 const row = (pid: number, parentPid: number, name = "a.exe") => ({

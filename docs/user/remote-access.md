@@ -93,6 +93,11 @@ queued before the pause waits with the rest. The pause has no time limit, and ov
 `launch anyway` and the limits being switched off. Other tools can set it by writing
 `resource-limits/pause.json` under T3's state folder.
 
+If something outside T3, such as a script or a scheduled job, sets `stop all` three or
+more times in five minutes, the notice in each thread it stops or holds says how many
+times and when it last happened, once per thread until you resume. Every one still stops
+everything, so find what keeps setting it and turn it off before you send `resume all`.
+
 When memory is critically low, T3 also stops the newest running turn every 30 seconds
 until memory recovers. It skips turns waiting for your answer. A stopped thread
 continues later from where it was interrupted.

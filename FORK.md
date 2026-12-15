@@ -1009,6 +1009,17 @@ Users read about it in the Memory and CPU limits section of `docs/user/remote-ac
     there through Alice. Asking for Stop now again renews its time, so it sweeps again and also stops what she started
     since. Asking to pause again keeps its time. `ResourceLimits` reads the file when it's built, before anything can dispatch, so a restart
     while paused starts nothing.
+  - A Stop now that keeps coming from outside T3 says so. On Dec 13 a leftover `launchctl submit` job on the Mac ran
+    `memgate stop` every 15 to 27 seconds for a day, and each sweep interrupted what Alice had just resumed with only
+    "All agents were stopped.". T3 tells its own Stop now apart by its `at`: `setPause` keeps each `at` it writes, in
+    memory and before writing the file, and any other new `at` with `mode: "stop"` that `refreshPause` reads is a
+    press from outside (`memgate stop`, a script, the board switch). The `at` the file holds when T3 starts counts as
+    its own, since it may have written it before a restart. `TIMING.outsideStopCount` (3) such presses within
+    `TIMING.outsideStopWindowMs` (5 minutes) add a line naming the count and the latest time to the notice T3
+    already shows: the interrupt reason after `STOPPED_REASON`, or the hold notice after `pausedReason`. Each
+    thread gets the line once per pause, until the switch is lifted, and the server logs
+    `resource-limits.outside-stop-streak` once per streak. Every Stop now still stops everything. The count lives in
+    memory, so a restart starts it over.
   - `followPause` also saves the waiting list to `state.json` when it changes, because a pass saves only every 15
     seconds and "Stop now, then shut down" would otherwise lose the threads it just held.
   - The waiting list is the only thing that releases a held run, so a pass mustn't take off a thread that's about to
