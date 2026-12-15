@@ -769,6 +769,12 @@ describe("placeInLine", () => {
     expect(withPlaceInLine(third, place(2))).toBe(`${place(2)} ${held}`);
     expect(withPlaceInLine(third, null)).toBe(held);
     expect(withPlaceInLine(held, null)).toBe(held);
+    // Without a time while the thread ahead can't start, and the first version's wording still comes off.
+    const timeless = placeInLine({ position: 2, startsAt: null, at });
+    expect(timeless).toMatch(/: 2nd in line\.$/);
+    expect(withPlaceInLine(withPlaceInLine(third, timeless), place(2))).toBe(`${place(2)} ${held}`);
+    const first = `Waiting to start as of 10:17 PM: 2nd in line, due by about 10:20 PM. ${held}`;
+    expect(withPlaceInLine(first, null)).toBe(held);
   });
 });
 

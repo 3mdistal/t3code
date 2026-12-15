@@ -873,16 +873,25 @@ Users read about it in the Memory and CPU limits section of `docs/user/remote-ac
   isn't a release: the thread keeps its place, the spacing doesn't move, no move to the linked machine starts that
   pass, and the next pass tries the same thread again, once a pass. It used to be logged as released and dropped
   from the list, which left its run held with nothing to release it.
-- While the line moves (memory fine, no pause, limits on), each held thread still in it shows its place and when it's
-  due, at the head of the hold notice on its first held run: "Waiting to start as of 10:18 PM: 2nd in line, due by
-  about 10:20 PM." On Dec 14 a thread third in line after `resume all` showed only its 8:07 PM pause notice for three
-  minutes, and Alice read it as held again. The estimate is the next release plus 90 s a place, the longest the
-  spacing allows. The governor rewrites the notice in place (`showPlace`, the same turn item and position) only when
-  the place or estimate changes, as a `cleanup` event so the thread doesn't jump up the sidebar, and only while that
-  run is still held and the notice says what it read, so a newer hold's notice isn't overwritten. Once the line stops,
-  the notice goes back to its hold reason; a released thread keeps the place it last showed, which is still true. A
-  first pass after a restart checks every held thread once, for places the last server left. `held.reason` in
-  `task_status` carries the same text.
+- While the line moves (memory fine, no pause, limits on), each held thread still in it shows its place and about
+  when it starts, at the head of the hold notice on the run that starts first: "Waiting to start as of 10:18 PM: 2nd
+  in line, expected at about 10:20 PM." On Dec 14 a thread third in line after `resume all` showed only its 8:07 PM
+  pause notice for three minutes, and Alice read it as held again. The time is an estimate, not a bound: the next
+  release plus 90 s a place, but releases are only checked on passes (15 s, up to 60 s when the sampler is quiet), and
+  with room to grow one can start every pass. Standing threads lead the line, one a pass. While the head's start keeps
+  failing (D4), the places stay and the times go, so a retry each pass rewrites nothing. The places are worked out
+  after the overflow step, so a thread that moved to the linked machine drops out and loses its place, even once its
+  run here is cancelled.
+- The governor rewrites the notice in place (`showPlace`, the same turn item and position), as a `cleanup` event so the
+  thread doesn't jump up the sidebar. It remembers which run's notice it wrote and what decided the place: the place
+  to the minute, the held queue's runs and positions as inspected, and the latest hold. So an unchanged line costs no
+  read, and Alice reordering or cancelling held messages moves the place to the run that now starts first. A write
+  commits only over the notice as read (text and `updatedAt`), so a newer hold's notice isn't overwritten; a declined
+  write is read again and tried once more, and otherwise tried next pass. A place goes on only while the run is held,
+  comes off a held or cancelled run, and stays on a run that started, where it's still true. A pass refreshes at most
+  8 threads, front of the line first. After a restart, every held thread's notices are checked for a place the last
+  server left, and a thread stays to be checked until a check succeeds or it's no longer held. `held.reason` in
+  `task_status` reads the same notice through the same lookup (`firstHeldRun` in `mcp/heldRuns.ts`).
 - A message an outside app sends for her counts as her own when the app is on the machine's
   `resourceLimits.typedInApps` list, such as `["Content"]`: there, tagging an agent in a comment starts or messages a
   thread while she waits on it, and a tag of hers was once held because the PC was over its limits. The list
@@ -1115,7 +1124,9 @@ Users read about it in the Memory and CPU limits section of `docs/user/remote-ac
   Its R7 tests and O20 cover standing threads. Its D tests cover `passes.json`: a pass's decision fields and a run of repeats as one entry (D1), the phase and
   thread a stuck await shows (D2), the 1,024-entry bound and a last server's `unfinished` pass (D3), and a failed
   `queue.resume` keeping its thread in line and off the linked machine, tried once a pass (D4), and failed starts
-  kept when a switched-off pass starts more than it lists (D5). P10 covers the place in line.
+  kept when a switched-off pass starts more than it lists (D5). P10 covers the place in line: a standing and ranked
+  line, a reorder and cancel, a declined write, a move during the spacing and a restart; D4 also checks that failing
+  starts rewrite nothing.
 
 ### Held threads move to a linked machine (`limits:`)
 

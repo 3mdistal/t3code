@@ -58,6 +58,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as Governor from "./Governor.ts";
 import * as Overflow from "./Overflow.ts";
+import { heldRun, heldRunRecordFilter, holdNoticeId } from "../mcp/heldRuns.ts";
 import { makePassRecord, MAX_PASSES, PHASE_WRITE_MS } from "./PassRecord.ts";
 import { GiB, type HostReading, placeInLine, type ProcessRow, TIMING } from "./policy.ts";
 import { ProcessTree } from "./ProcessTree.ts";
@@ -1255,13 +1256,14 @@ it.effect(
     Effect.gen(function* () {
       const attempts = yield* Ref.make(0);
       const failing = yield* Ref.make(true);
+      const writes = yield* countNoticeWrites;
       const governor = yield* makeGovernorResuming((dispatch, command) =>
         Effect.gen(function* () {
           yield* Ref.update(attempts, (count) => count + 1);
           if (yield* Ref.get(failing)) return yield* Effect.die("database is locked");
           return yield* dispatch(command);
         }),
-      );
+      ).pipe(Effect.provideService(EventSink.EventSinkV2, writes.service));
       const [first, second] = ["first", "second"].map((name) =>
         ThreadId.make(`thread:d4:${name}`),
       ) as [ThreadId, ThreadId];
@@ -1283,10 +1285,18 @@ it.effect(
       assert.deepEqual(yield* waitingThreads, [first, second]);
       assert.equal(yield* Ref.get(attempts), 1);
 
+      // While the head can't start, the line keeps its places and shows no time, so a retry rewrites nothing.
+      const placeOf = Effect.map(
+        holdNotice(second),
+        (notice) => notice.message.split(" Held at ")[0] ?? "",
+      );
+      assert.match(yield* placeOf, /: 2nd in line\.$/);
       yield* TestClock.adjust("15 seconds");
       yield* governor.pass(yield* recovered);
       assert.equal(yield* Ref.get(attempts), 2);
       assert.lengthOf(yield* cloud.attempts, 0);
+      assert.match(yield* placeOf, /: 2nd in line\.$/);
+      assert.equal(yield* writes.count(second), 1);
       yield* Ref.set(failing, false);
       yield* TestClock.adjust("15 seconds");
       yield* governor.pass(yield* recovered);
@@ -1294,6 +1304,8 @@ it.effect(
       assert.deepEqual(yield* runs(first), ["starting"]);
       assert.deepEqual(yield* runs(second), ["queued:held"]);
       assert.deepEqual(yield* waitingThreads, [second]);
+      assert.match(yield* placeOf, /: next in line, expected at about /);
+      assert.equal(yield* writes.count(second), 2);
 
       // No failure counted as a release, so the start that worked is still the first.
       yield* governor.flushRecord();
@@ -2815,16 +2827,44 @@ it.effect(
     }).pipe(Effect.provide(layerTest)),
 );
 
-/** The thread's hold notice, with when it was last written. */
-const holdNotice = (threadId: ThreadId) =>
+/** The hold notice on the thread's `index`th run, with when it was last written. */
+const holdNotice = (threadId: ThreadId, index = 0) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const notice = (yield* orchestrator.getThreadProjection(threadId)).turnItems.find(
-      (item) => item.type === "system_notice",
-    );
+    const projection = yield* orchestrator.getThreadProjection(threadId);
+    const run = projection.runs.toSorted((left, right) => left.ordinal - right.ordinal)[index];
+    const id = run === undefined ? undefined : holdNoticeId(run.id);
+    const notice = projection.turnItems.find((item) => item.id === id);
     if (notice?.type !== "system_notice") return assert.fail(`${threadId} has no hold notice`);
     return notice;
   });
+
+/** Wraps the event sink a governor is made with, counting the notice rewrites it commits in each thread. */
+const countNoticeWrites = Effect.gen(function* () {
+  const sink = yield* EventSink.EventSinkV2;
+  const counts = yield* Ref.make<ReadonlyMap<ThreadId, number>>(new Map());
+  const service: typeof sink = {
+    ...sink,
+    write: (input) =>
+      sink.write(input).pipe(
+        Effect.tap((stored) =>
+          Ref.update(counts, (all) => {
+            const next = new Map(all);
+            for (const { event } of stored) {
+              if (event.type === "turn-item.updated" && event.payload.type === "system_notice") {
+                next.set(event.threadId, (next.get(event.threadId) ?? 0) + 1);
+              }
+            }
+            return next;
+          }),
+        ),
+      ),
+  };
+  return {
+    service,
+    count: (threadId: ThreadId) => Effect.map(Ref.get(counts), (all) => all.get(threadId) ?? 0),
+  };
+});
 
 it.effect(
   "P10: after a resume, each held thread's notice shows its place and when it's due, and moves up",
@@ -2898,8 +2938,10 @@ it.effect(
     }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("P10: a place a restart left behind comes off on the first pass that holds", () =>
+it.effect("P10: a place a restart left behind comes off, wherever it is in the queue", () =>
   Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
     const governor = yield* makeGovernor;
     const [a, b] = ["a", "b"].map((name) => ThreadId.make(`thread:p10-restart:${name}`)) as [
       ThreadId,
@@ -2910,17 +2952,248 @@ it.effect("P10: a place a restart left behind comes off on the first pass that h
     yield* send(a, "agent work", agent);
     yield* TestClock.adjust("1 second");
     yield* send(b, "agent work", agent);
+    yield* send(b, "more work", agent, "queue_after_active");
     yield* governor.pass(yield* recovered);
     assert.match(
       (yield* holdNotice(b)).message,
-      /^Waiting to start as of .*: next in line, due by about /,
+      /^Waiting to start as of .*: next in line, expected at about /,
     );
+    // Reordered while no server ran, the place is on a run that no longer starts first.
+    const [one, two] = (yield* orchestrator.getThreadProjection(b)).runs.toSorted(
+      (left, right) => left.ordinal - right.ordinal,
+    ) as [OrchestrationV2Run, OrchestrationV2Run];
+    yield* orchestrator.dispatch({
+      type: "queued-run.reorder",
+      commandId: CommandId.make("reorder:p10-restart"),
+      threadId: b,
+      runId: two.id,
+      beforeRunId: one.id,
+    });
 
-    const restarted = yield* makeGovernor;
+    // The restarted server's first look fails, and the thread stays to be checked on the next pass.
+    const fails = yield* Ref.make(1);
+    const restarted = yield* makeGovernor.pipe(
+      Effect.provideService(ProjectionStore.ProjectionStoreV2, {
+        ...projections,
+        getThreadRecords: ((threadId, fields, filter) =>
+          (fields as ReadonlyArray<string>).includes("turnItems")
+            ? Ref.getAndUpdate(fails, (left) => Math.max(0, left - 1)).pipe(
+                Effect.flatMap((left) =>
+                  left > 0
+                    ? Effect.die("database is locked")
+                    : projections.getThreadRecords(threadId, fields, filter),
+                ),
+              )
+            : projections.getThreadRecords(
+                threadId,
+                fields,
+                filter,
+              )) as typeof projections.getThreadRecords,
+      }),
+    );
     yield* restarted.restore;
     yield* restarted.pass(yield* critical);
-    assert.match((yield* holdNotice(b)).message, /^Held at .* over its limits/);
+    assert.match((yield* holdNotice(b)).message, /^Waiting to start as of /);
+    yield* TestClock.adjust("15 seconds");
+    yield* restarted.pass(yield* critical);
+    assert.match((yield* holdNotice(b, 0)).message, /^Held at .* over its limits/);
+    assert.match((yield* holdNotice(b, 1)).message, /^Held at .* over its limits/);
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("P10: standing threads lead the line, one a pass, ahead of the board's ranks", () =>
+  Effect.gen(function* () {
+    const governor = yield* makeGovernor;
+    const [first, second, low, top] = ["first", "second", "low", "top"].map((name) =>
+      ThreadId.make(`thread:p10-ranked:${name}`),
+    ) as [ThreadId, ThreadId, ThreadId, ThreadId];
+    yield* Effect.forEach([first, second, low, top], createThread);
+    yield* writeStanding([first, second]);
+    yield* governor.pass(yield* critical);
+    for (const threadId of [first, second, low, top]) {
+      yield* send(threadId, "work", agent);
+      yield* TestClock.adjust("1 second");
+    }
+    yield* writeRanks({ [top]: 1, [low]: 2 });
+
+    // One standing thread starts; the other is next, a pass on, and the board's tasks follow, spaced from it.
+    const at = yield* Clock.currentTimeMillis;
+    yield* governor.pass(yield* recovered);
+    assert.deepEqual(yield* runs(first), ["starting"]);
+    const shows = (threadId: ThreadId, place: string) =>
+      Effect.map(holdNotice(threadId), (notice) =>
+        assert.isTrue(notice.message.startsWith(`${place} Held at `), notice.message),
+      );
+    const nextAt = at + TIMING.passMs;
+    yield* shows(second, placeInLine({ position: 1, startsAt: nextAt, at }));
+    const topAt = nextAt + TIMING.releaseSpacingMs;
+    yield* shows(top, placeInLine({ position: 2, startsAt: topAt, at }));
+    yield* shows(low, placeInLine({ position: 3, startsAt: topAt + TIMING.releaseSpacingMs, at }));
+
+    yield* TestClock.adjust(TIMING.passMs);
+    yield* governor.pass(yield* recovered);
+    assert.deepEqual(yield* runs(second), ["starting"]);
+    assert.deepEqual(yield* runs(top), ["queued:held"]);
+    yield* TestClock.adjust(TIMING.releaseSpacingMs);
+    yield* governor.pass(yield* recovered);
+    assert.deepEqual(yield* runs(top), ["starting"]);
+    assert.deepEqual(yield* runs(low), ["queued:held"]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("P10: the place follows the run that starts next when Alice reorders or cancels", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const governor = yield* makeGovernor;
+    const [ahead, threadId] = ["ahead", "two"].map((name) =>
+      ThreadId.make(`thread:p10-reorder:${name}`),
+    ) as [ThreadId, ThreadId];
+    yield* Effect.forEach([ahead, threadId], createThread);
+    yield* governor.pass(yield* tight);
+    yield* send(ahead, "work", agent);
+    yield* TestClock.adjust("1 second");
+    yield* send(threadId, "one", agent);
+    yield* send(threadId, "two", agent, "queue_after_active");
+    assert.deepEqual(yield* runs(threadId), ["queued:held", "queued:held"]);
+    yield* governor.pass(yield* recovered);
+    const placed = /^Waiting to start as of .*: next in line, expected at about /;
+    // `task_status` reads the same notice, the one on the run that starts first.
+    const reason = Effect.gen(function* () {
+      const queue = (yield* projections.getThreadRecords(threadId, ["runs"])).runs.filter(
+        (run) => run.status === "queued" && run.queueHeld === true,
+      );
+      const records = yield* projections.getThreadRecords(
+        threadId,
+        ["messages", "turnItems"],
+        heldRunRecordFilter(queue),
+      );
+      return heldRun(queue, records)?.reason ?? "";
+    });
+    assert.match((yield* holdNotice(threadId, 0)).message, placed);
+    assert.notMatch((yield* holdNotice(threadId, 1)).message, placed);
+
+    // Moved to the front during the spacing, the second run shows the place, and the first no longer does.
+    const [one, two] = (yield* orchestrator.getThreadProjection(threadId)).runs.toSorted(
+      (left, right) => left.ordinal - right.ordinal,
+    ) as [OrchestrationV2Run, OrchestrationV2Run];
+    yield* orchestrator.dispatch({
+      type: "queued-run.reorder",
+      commandId: CommandId.make("reorder:p10"),
+      threadId,
+      runId: two.id,
+      beforeRunId: one.id,
+    });
+    yield* TestClock.adjust("15 seconds");
+    yield* governor.pass(yield* recovered);
+    assert.notMatch((yield* holdNotice(threadId, 0)).message, placed);
+    assert.match((yield* holdNotice(threadId, 1)).message, placed);
+    assert.match(yield* reason, placed);
+
+    // Cancelled, it loses the place, and the run left shows it.
+    yield* orchestrator.dispatch({
+      type: "queued-run.cancel",
+      commandId: CommandId.make("cancel:p10"),
+      threadId,
+      runId: two.id,
+    });
+    yield* TestClock.adjust("15 seconds");
+    yield* governor.pass(yield* recovered);
+    assert.notMatch((yield* holdNotice(threadId, 1)).message, placed);
+    assert.match((yield* holdNotice(threadId, 0)).message, placed);
+    assert.match(yield* reason, placed);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("P10: a rewrite the guard declines is read again and retried, and lands as stored", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sink = yield* EventSink.EventSinkV2;
+    // The guard's first look finds the notice rewritten since it was read, as a hold landing then would.
+    const declines = yield* Ref.make(1);
+    const governor = yield* makeGovernor.pipe(
+      Effect.provideService(ProjectionStore.ProjectionStoreV2, {
+        ...projections,
+        getTurnItem: (input) =>
+          projections
+            .getTurnItem(input)
+            .pipe(
+              Effect.flatMap((item) =>
+                Ref.modify(declines, (left) => [
+                  left > 0 && item?.type === "system_notice"
+                    ? { ...item, message: `${item.message} (rewritten)` }
+                    : item,
+                  Math.max(0, left - 1),
+                ]),
+              ),
+            ),
+      }),
+    );
+    const [ahead, threadId] = ["ahead", "behind"].map((name) =>
+      ThreadId.make(`thread:p10-guard:${name}`),
+    ) as [ThreadId, ThreadId];
+    yield* Effect.forEach([ahead, threadId], createThread);
+    yield* governor.pass(yield* tight);
+    yield* send(ahead, "work", agent);
+    yield* TestClock.adjust("1 second");
+    yield* send(threadId, "work", agent);
+    const after = yield* sink.latestSequence();
+    yield* governor.pass(yield* recovered);
+    assert.equal(yield* Ref.get(declines), 0);
+    const notice = yield* holdNotice(threadId);
+    assert.match(notice.message, /^Waiting to start as of .*: next in line/);
+
+    // A client applies the event over the row it has: the payload is the stored row.
+    const written = yield* sink
+      .stream({
+        threadId,
+        afterSequence: after,
+        eventType: "turn-item.updated",
+        throughSequence: yield* sink.latestSequence(),
+      })
+      .pipe(
+        Stream.filter(
+          ({ event }) => event.type === "turn-item.updated" && event.payload.id === notice.id,
+        ),
+        Stream.runCollect,
+      );
+    const events = Array.from(written, ({ event }) => event);
+    assert.lengthOf(events, 1);
+    assert.deepEqual(events[0]?.type === "turn-item.updated" ? events[0].payload : null, notice);
+    assert.isTrue(events[0]?.cleanup);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "P10: a thread that moves during the spacing loses its place, and the one behind moves up",
+  () =>
+    Effect.gen(function* () {
+      const governor = yield* makeGovernor;
+      yield* makeCloud();
+      yield* overflowTo({});
+      const [first, mover, last] = ["first", "mover", "last"].map((name) =>
+        ThreadId.make(`thread:p10-move:${name}`),
+      ) as [ThreadId, ThreadId, ThreadId];
+      yield* Effect.forEach([first, mover, last], createThread);
+      yield* tagThreads({ [mover]: "needs:none" });
+      yield* governor.pass(yield* tight);
+      for (const threadId of [first, mover, last]) {
+        yield* send(threadId, "work", agent);
+        yield* TestClock.adjust("1 second");
+      }
+      yield* TestClock.adjust("1 minute");
+      yield* governor.pass(yield* recovered);
+      assert.deepEqual(yield* runs(first), ["starting"]);
+      assert.match((yield* holdNotice(mover)).message, /: next in line, /);
+      assert.match((yield* holdNotice(last)).message, /: 2nd in line, /);
+
+      // No start is due, so the mover goes, and its cancelled run no longer says it's next.
+      yield* TestClock.adjust("15 seconds");
+      yield* governor.pass(yield* recovered);
+      assert.equal((yield* runs(mover))[0], "cancelled:held");
+      assert.match((yield* holdNotice(mover)).message, /^Held at /);
+      assert.match((yield* holdNotice(last)).message, /: next in line, /);
+    }).pipe(Effect.provide(layerTest)),
 );
 
 /** The first run of the thread there, as `t3_thread_read` reports it, or null before it has one. */

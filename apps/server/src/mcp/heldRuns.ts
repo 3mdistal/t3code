@@ -41,28 +41,42 @@ export const heldRunRecordFilter = (queue: ReadonlyArray<OrchestrationV2Run>) =>
   turnItemTypes: ["system_notice" as const],
 });
 
+type HeldRecords = {
+  readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
+  readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
+};
+
+/** The id of the notice the limits write when they hold a run. */
+export const holdNoticeId = (runId: OrchestrationV2Run["id"]) =>
+  IdAllocator.derive.runSignalTurnItem({ runId, signal: "limits-hold" });
+
+/** The limits' notice on a held run, from records read with `heldRunRecordFilter`. */
+export const holdNotice = (records: HeldRecords, runId: OrchestrationV2Run["id"]) => {
+  const noticeId = holdNoticeId(runId);
+  const notice = records.turnItems.find((item) => item.id === noticeId);
+  return notice?.type === "system_notice" ? notice : undefined;
+};
+
+/** The held run that starts first once the hold ends, in the scheduler's order. */
+export const firstHeldRun = (queue: ReadonlyArray<OrchestrationV2Run>, records: HeldRecords) =>
+  queuedRunsInDeliveryOrder({ runs: queue, messages: records.messages })[0];
+
 /**
  * The held run that starts first once the hold ends, in the scheduler's order, with the limits' notice
  * as its reason when they hold it.
  */
 export function heldRun(
   queue: ReadonlyArray<OrchestrationV2Run>,
-  records: {
-    readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
-    readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
-  },
+  records: HeldRecords,
 ): OrchestratorMcpHeldRun | undefined {
-  const run = queuedRunsInDeliveryOrder({ runs: queue, messages: records.messages })[0];
+  const run = firstHeldRun(queue, records);
   if (run === undefined) return undefined;
-  const noticeId = IdAllocator.derive.runSignalTurnItem({ runId: run.id, signal: "limits-hold" });
-  const notice = records.turnItems.find((item) => item.id === noticeId);
+  const notice = holdNotice(records, run.id);
   const message = records.messages.find((candidate) => candidate.id === run.userMessageId);
   const wake = message !== undefined && isBufferedProviderNotification(message);
   return {
     runId: run.id,
     since: DateTime.formatIso(run.requestedAt),
-    reason:
-      (notice?.type === "system_notice" ? notice.message : QUEUE_HELD) +
-      (wake ? SESSION_WORKING : ""),
+    reason: (notice?.message ?? QUEUE_HELD) + (wake ? SESSION_WORKING : ""),
   };
 }

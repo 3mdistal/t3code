@@ -537,17 +537,18 @@ const placeWord = (position: number) => {
 
 /**
  * A held thread's place in the release line, which leads its hold notice while the line moves (`withPlaceInLine`).
- * It says when it was so, so it stays true after the run starts.
+ * It says when it was so, so it stays true after the run starts. `startsAt` is an estimate, and null while the
+ * thread ahead can't start.
  */
 export const placeInLine = (input: {
   readonly position: number;
-  readonly startsAt: number;
+  readonly startsAt: number | null;
   readonly at: number;
 }) =>
-  `Waiting to start as of ${clock(input.at)}: ${placeWord(input.position)} in line, due by about ${clock(input.startsAt)}.`;
+  `Waiting to start as of ${clock(input.at)}: ${placeWord(input.position)} in line${input.startsAt === null ? "" : `, expected at about ${clock(input.startsAt)}`}.`;
 
 const PLACE_IN_LINE =
-  /^Waiting to start as of .+?: (?:next|\d+(?:st|nd|rd|th)) in line, due by about .+?\. /;
+  /^Waiting to start as of .+?: (?:next|\d+(?:st|nd|rd|th)) in line(?:, [^.]*)?\. /;
 
 /** The hold notice with its place in line replaced, or taken off when `place` is null. */
 export const withPlaceInLine = (notice: string, place: string | null) => {

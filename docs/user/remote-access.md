@@ -61,9 +61,11 @@ all unless memory is critical, and are interrupted last when it is; a watcher th
 hands one thread short jobs as they arrive can write that file. Choose **Resume** in
 a thread's composer to start its work now.
 While held work is starting one thread at a time, each thread still waiting shows its
-place in line and about when it starts at the top of its notice, updated as the threads
-ahead of it start. If the line stops again, the notice goes back to saying why the
-thread is held.
+place in line and about when it should start at the top of its notice, updated as the
+threads ahead of it start. The time is an estimate, and it's left out while the thread
+ahead can't start. With a long line, places further back can take a few checks to catch
+up. If the line stops again, or T3 restarts, the notice goes back to saying why the
+thread is held within a few checks.
 To find out why held work hasn't started, read `resource-limits/passes.json` in the
 same folder: it records T3's recent checks, what was waiting, what started, and why
 nothing did.
