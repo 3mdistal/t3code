@@ -54,6 +54,7 @@ import {
   standingThreads,
   startsForAlice,
   stoppableWork,
+  THIS_MACHINE,
   TIMING,
   typedInContext,
   withStoredTypedIn,
@@ -736,21 +737,53 @@ describe("writtenDuringPause", () => {
 });
 
 describe("pauseOrderNotice", () => {
-  const input = { saved: true, wasPaused: false, at: 0 };
+  const input = { saved: true, wasPaused: false, at: 0, machine: "Alice's PC" };
+  const at = DateTime.formatLocal(DateTime.makeUnsafe(0), {
+    locale: "en-US",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  const then = "Send `resume all` in any thread to start everything again.";
 
-  it("says what each order did and how to undo it", () => {
-    expect(pauseOrderNotice("finish", input)).toContain("resume all");
-    expect(pauseOrderNotice("finish", input)).toContain("Running turns finish");
-    expect(pauseOrderNotice("stop", input)).toContain("Running turns are being interrupted");
-    expect(pauseOrderNotice("resume", { ...input, wasPaused: true })).toContain(
-      "one thread at a time",
+  it("says what each order did on the machine it reached, and how to undo it", () => {
+    expect(pauseOrderNotice("finish", input)).toBe(
+      `All agents paused on Alice's PC at ${at}. Running turns finish, then nothing else starts. ${then}`,
     );
-    expect(pauseOrderNotice("resume", input)).toBe("Nothing was paused.");
+    expect(pauseOrderNotice("finish", { ...input, wasPaused: true })).toBe(
+      pauseOrderNotice("finish", input),
+    );
+    expect(pauseOrderNotice("stop", input)).toBe(
+      `All agents stopped on Alice's PC at ${at}. Running turns are being interrupted, and nothing else starts. ${then}`,
+    );
+    expect(pauseOrderNotice("resume", { ...input, wasPaused: true })).toBe(
+      `All agents resumed on Alice's PC at ${at}. Held work starts on its own, one thread at a time.`,
+    );
+    expect(pauseOrderNotice("resume", input)).toBe("Nothing was paused on Alice's PC.");
+  });
+
+  it("calls an unnamed machine this machine", () => {
+    const unnamed = { ...input, machine: THIS_MACHINE };
+    expect(pauseOrderNotice("finish", unnamed)).toMatch(/^All agents paused on this machine at /);
+    expect(pauseOrderNotice("stop", unnamed)).toMatch(/^All agents stopped on this machine at /);
+    expect(pauseOrderNotice("resume", { ...unnamed, wasPaused: true })).toMatch(
+      /^All agents resumed on this machine at /,
+    );
+    expect(pauseOrderNotice("resume", unnamed)).toBe("Nothing was paused on this machine.");
+    expect(pauseOrderNotice("stop", { ...unnamed, saved: false })).toMatch(
+      /^T3 couldn't save the pause switch on this machine at /,
+    );
   });
 
   it("owns up when the switch couldn't be saved", () => {
-    expect(pauseOrderNotice("stop", { ...input, saved: false })).toContain("stop all");
-    expect(pauseOrderNotice("stop", { ...input, saved: false })).toContain("couldn't save");
+    for (const [order, words] of [
+      ["finish", "pause all"],
+      ["stop", "stop all"],
+      ["resume", "resume all"],
+    ] as const) {
+      expect(pauseOrderNotice(order, { ...input, saved: false })).toBe(
+        `T3 couldn't save the pause switch on Alice's PC at ${at}, so \`${words}\` may not hold. Check the logs, or send it again.`,
+      );
+    }
   });
 });
 

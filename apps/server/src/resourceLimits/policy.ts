@@ -528,24 +528,36 @@ export const pausedReason = (at: number) =>
 
 const ORDER_WORDS = { finish: "pause all", stop: "stop all", resume: "resume all" } as const;
 
-/** What Alice sees in the thread where she typed an order. */
+/** The machine's name in the limits' notices when its environment has no label. */
+export const THIS_MACHINE = "This machine";
+
+/**
+ * What Alice sees in the thread where she typed an order. It names the machine, because an order reaches only the
+ * machine that runs the thread, which needn't be the one she's sitting at.
+ */
 export function pauseOrderNotice(
   order: PauseOrder,
-  input: { readonly saved: boolean; readonly wasPaused: boolean; readonly at: number },
+  input: {
+    readonly saved: boolean;
+    readonly wasPaused: boolean;
+    readonly at: number;
+    readonly machine: string;
+  },
 ): string {
   const { saved, wasPaused, at } = input;
+  const machine = input.machine === THIS_MACHINE ? "this machine" : input.machine;
   if (!saved) {
-    return `T3 couldn't save the pause switch at ${clock(at)}, so \`${ORDER_WORDS[order]}\` may not hold. Check the logs, or send it again.`;
+    return `T3 couldn't save the pause switch on ${machine} at ${clock(at)}, so \`${ORDER_WORDS[order]}\` may not hold. Check the logs, or send it again.`;
   }
   if (order === "resume") {
     return wasPaused
-      ? `All agents resumed at ${clock(at)}. Held work starts on its own, one thread at a time.`
-      : "Nothing was paused.";
+      ? `All agents resumed on ${machine} at ${clock(at)}. Held work starts on its own, one thread at a time.`
+      : `Nothing was paused on ${machine}.`;
   }
   const then = "Send `resume all` in any thread to start everything again.";
   return order === "stop"
-    ? `All agents stopped at ${clock(at)}. Running turns are being interrupted, and nothing else starts. ${then}`
-    : `All agents paused at ${clock(at)}. Running turns finish, then nothing else starts. ${then}`;
+    ? `All agents stopped on ${machine} at ${clock(at)}. Running turns are being interrupted, and nothing else starts. ${then}`
+    : `All agents paused on ${machine} at ${clock(at)}. Running turns finish, then nothing else starts. ${then}`;
 }
 
 export interface ResumeNote {
