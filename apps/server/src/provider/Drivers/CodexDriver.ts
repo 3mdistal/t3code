@@ -1,3 +1,4 @@
+import { AstraPolicy } from "../AstraPolicy.ts"; // fork: see FORK.md.
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
 import { CodexSettings, ProviderDriverKind } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -316,6 +317,7 @@ export const CodexDriver: ProviderDriver<
           {
             onUsageLimits: (update) => snapshot.applyUsageLimits(update),
             usageLogin: () => login,
+            quotaSnapshot: Effect.suspend(() => snapshot.getSnapshot), // fork: see FORK.md.
             models: Effect.suspend(() => snapshot.getSnapshot).pipe(
               Effect.map((value) => value.models),
             ),
@@ -373,6 +375,7 @@ export const CodexDriver: ProviderDriver<
         return provider;
       }),
       checkUsageLimits,
+      requireCurrentUsage: (yield* AstraPolicy)?.instanceId === instanceId, // fork: see FORK.md.
       awaitEnrichmentOnRefresh: true,
       enrichSnapshot: ({ settings, snapshot, publishSnapshot }) =>
         resolveMaintenance().pipe(

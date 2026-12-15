@@ -1,4 +1,5 @@
-import { AstraPolicy, astraChildRestrictions } from "../provider/AstraPolicy.ts"; // fork: see FORK.md.
+import * as Clock from "effect/Clock";
+import { AstraPolicy, astraChildRestrictions, astraQuotaRefusal } from "../provider/AstraPolicy.ts"; // fork: see FORK.md.
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -70,7 +71,10 @@ const codexMcpServerOffFlags = (names: ReadonlyArray<string>) =>
       : ["--config", `mcp_servers.${name}.enabled=false`],
   );
 const encodeJsonString = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
-type CodexTextGenerationSnapshot = Pick<ServerProvider, "models" | "version" | "installedVersion">;
+type CodexTextGenerationSnapshot = Pick<
+  ServerProvider,
+  "models" | "version" | "installedVersion" | "usageLimits" | "limitedUntil"
+>;
 // Codex's own snake_case feature names; Codex special-cases an ephemeral "thread_title".
 const CODEX_THREAD_SOURCE = {
   generateThreadTitle: "thread_title",
@@ -421,6 +425,11 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         forceKillAfter: "1 second",
       });
 
+      // fork: MCP discovery and installation waits can outlive the quota reading. See FORK.md.
+      if (astra) {
+        const refusal = astraQuotaRefusal(yield* getSnapshot, yield* Clock.currentTimeMillis);
+        if (refusal) return yield* new TextGenerationError({ operation, detail: refusal });
+      }
       const child = yield* commandSpawner
         .spawn(command)
         .pipe(

@@ -1,4 +1,5 @@
 import {
+  DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL,
   isProviderAvailable,
   isReservedProviderInstanceId,
   providerLimitedUntilMs,
@@ -9,8 +10,8 @@ import {
   type ServerProvider,
   type ServerSettings,
 } from "@t3tools/contracts";
-import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 
 const MODEL = "gpt-6.3-astra";
 
@@ -85,11 +86,45 @@ export function astraRefusal(
   if (effort?.type !== "select" || !effort.options.some((option) => option.id === "high")) {
     return `${target} Refresh the provider and check model availability.`;
   }
+  const quota = astraQuotaRefusal(provider, now);
+  return quota && `${target} ${quota}`;
+}
+
+export function astraQuotaRefusal(
+  provider: Pick<ServerProvider, "usageLimits" | "limitedUntil">,
+  now: number,
+): string | undefined {
+  const usage = provider.usageLimits;
+  const checkedAt = Date.parse(usage?.checkedAt ?? "");
+  const windows = usage?.windows.filter(
+    (window) =>
+      (window.modelIds === undefined || window.modelIds.includes(MODEL)) &&
+      (window.providerIds === undefined || window.providerIds.includes("codex")),
+  );
   if (
     providerLimitedUntilMs(provider, now) !== null ||
-    exhaustedUsageWindow(provider, now, model)
+    usage?.zeroSpendCap ||
+    windows?.some((window) => window.usedPercent >= 100)
   ) {
-    return `${target} Wait for quota to reset before retrying.`;
+    return "Wait for quota to reset before retrying.";
+  }
+  // A reset invalidates the reading. Only a new report can confirm capacity.
+  if (
+    !usage ||
+    usage.unavailable ||
+    usage.needsUsageAccess ||
+    !Number.isFinite(checkedAt) ||
+    checkedAt > now ||
+    now - checkedAt >= Duration.toMillis(DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL) ||
+    !windows?.some((window) => window.id === "primary" && window.kind !== "other") ||
+    windows.some(
+      (window) =>
+        !Number.isFinite(window.usedPercent) ||
+        window.usedPercent < 0 ||
+        !(Date.parse(window.resetsAt ?? "") > now),
+    )
+  ) {
+    return "Refresh usage limits to confirm available quota before retrying.";
   }
   return undefined;
 }

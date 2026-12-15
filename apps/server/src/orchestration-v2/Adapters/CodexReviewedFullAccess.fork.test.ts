@@ -31,8 +31,14 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import packageJson from "../../../package.json" with { type: "json" };
-import * as ProviderReplayHarness from "../testkit/ProviderReplayHarness.ts";
-import * as CodexAdapterV2 from "./CodexAdapterV2.ts";
+import { codexRateLimitsToLimits } from "../../provider/codexUsageLimits.ts";
+import { AstraPolicy } from "../../provider/AstraPolicy.ts";
+import { ServerConfig } from "../../config.ts";
+import * as ServerSettings from "../../serverSettings.ts";
+import * as CodexSampleUsage from "../../usage/CodexSampleUsage.ts";
+import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
+import * as CodexAdapter from "./CodexAdapter.ts";
+import { CODEX_DEFAULT_INSTANCE_ID, CODEX_DRIVER_KIND } from "./CodexAdapterSupport.ts";
 import {
   CODEX_REVIEWED_FULL_ACCESS_TURN_DEFAULTS,
   codexAutoReviewNotice,
@@ -46,7 +52,7 @@ const buildTurn = (input: {
   readonly runtimeMode: "approval-required" | "auto-accept-edits" | "auto" | "full-access";
   readonly reviewFlaggedCommandsInFullAccess?: boolean;
 }) =>
-  CodexAdapterV2.buildCodexTurnStartParams({
+  CodexAdapter.buildCodexTurnStartParams({
     nativeThreadId: "native",
     codexInput: [{ type: "text", text: "test" }],
     runtimePolicy: { runtimeMode: input.runtimeMode, interactionMode: "default", cwd: null },
@@ -251,10 +257,10 @@ describe("auto-review notices", () => {
 
 describe("reviewed full access in a session", () => {
   const MODEL_SELECTION = {
-    instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+    instanceId: CODEX_DEFAULT_INSTANCE_ID,
     model: "gpt-5.4",
   } satisfies ModelSelection;
-  const FULL_ACCESS = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+  const FULL_ACCESS = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
     runtimeMode: "full-access",
     interactionMode: "default",
     cwd: "/workspace",
@@ -330,7 +336,10 @@ describe("reviewed full access in a session", () => {
     },
   });
 
-  const transcript = (reviewed: boolean): CodexReplay.CodexAppServerReplayTranscript => {
+  const transcript = (
+    reviewed: boolean,
+    reroute = false,
+  ): CodexReplay.CodexAppServerReplayTranscript => {
     const threadStartId = 3;
     // Upstream names the thread and rereads its config before the first turn.
     const nameSetId = threadStartId + 1;
@@ -400,7 +409,7 @@ describe("reviewed full access in a session", () => {
             method: "thread/start",
             params: {
               config: {
-                ...CodexAdapterV2.CODEX_THREAD_CONFIG,
+                ...CodexAdapter.CODEX_THREAD_CONFIG,
                 ...(reviewed
                   ? {
                       "apps._default.default_tools_approval_mode": "approve",
@@ -475,6 +484,23 @@ describe("reviewed full access in a session", () => {
             },
           },
         },
+        ...(reroute
+          ? [
+              {
+                type: "emit_inbound" as const,
+                frame: {
+                  method: "model/rerouted",
+                  params: {
+                    threadId: NATIVE_THREAD_ID,
+                    turnId: NATIVE_TURN_ID,
+                    fromModel: MODEL_SELECTION.model,
+                    toModel: "other-model",
+                    reason: "highRiskCyberActivity",
+                  },
+                },
+              },
+            ]
+          : []),
         {
           type: "emit_inbound",
           label: "turn/start",
@@ -488,17 +514,21 @@ describe("reviewed full access in a session", () => {
             params: { threadId: NATIVE_THREAD_ID, turn: nativeTurn("inProgress") },
           },
         },
-        review("review-approved", "approved"),
-        review("review-denied", "denied"),
-        review("review-aborted", "aborted"),
-        {
-          type: "emit_inbound",
-          label: "turn/completed",
-          frame: {
-            method: "turn/completed",
-            params: { threadId: NATIVE_THREAD_ID, turn: nativeTurn("completed") },
-          },
-        },
+        ...(reroute
+          ? []
+          : [
+              review("review-approved", "approved"),
+              review("review-denied", "denied"),
+              review("review-aborted", "aborted"),
+              {
+                type: "emit_inbound",
+                label: "turn/completed",
+                frame: {
+                  method: "turn/completed",
+                  params: { threadId: NATIVE_THREAD_ID, turn: nativeTurn("completed") },
+                },
+              } as const,
+            ]),
       ],
     };
   };
@@ -540,7 +570,7 @@ describe("reviewed full access in a session", () => {
             excludeTurns: true,
             ...loadPermissions,
             config: {
-              ...CodexAdapterV2.CODEX_THREAD_CONFIG,
+              ...CodexAdapter.CODEX_THREAD_CONFIG,
               ...(reviewed ? { "apps._default.default_tools_approval_mode": "approve" } : {}),
             },
           },
@@ -580,10 +610,11 @@ describe("reviewed full access in a session", () => {
     readonly reviewed: boolean;
     readonly t3Server: boolean;
     readonly rejoin?: "resume" | "fork" | "restart";
+    readonly reroute?: boolean;
   }) =>
     Effect.gen(function* () {
       const { reviewed, t3Server } = input;
-      const scripted = transcript(reviewed);
+      const scripted = transcript(reviewed, input.reroute);
       const threadStartResult = scripted.entries.flatMap((entry) =>
         entry.type === "emit_inbound" && entry.label === "thread/start" ? [entry.frame] : [],
       )[0] as { readonly result: { readonly thread: object } };
@@ -633,8 +664,21 @@ describe("reviewed full access in a session", () => {
       const threadResumes: Array<unknown> = [];
       const threadForks: Array<unknown> = [];
       const driver = yield* CodexReplay.makeReplayDriver(replay, {});
-      const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
-        instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+      const serverConfig = yield* ProviderReplayHarness.makeReplayServerConfig(
+        replay.scenario,
+      ).pipe(Effect.orDie);
+      const adapter = yield* CodexAdapter.makeCodexAdapter({
+        instanceId: CODEX_DEFAULT_INSTANCE_ID,
+        quotaSnapshot: Effect.succeed({
+          usageLimits: codexRateLimitsToLimits({
+            checkedAt: "1970-01-01T00:00:00.000Z",
+            snapshot: {
+              limitId: "codex",
+              primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 18000 },
+              secondary: { usedPercent: 34, windowDurationMins: 10080, resetsAt: 604800 },
+            },
+          }),
+        }),
         settings: decodeCodexSettings({
           reviewFlaggedCommandsInFullAccess: reviewed,
         }),
@@ -666,7 +710,7 @@ describe("reviewed full access in a session", () => {
               Effect.mapError(
                 (cause) =>
                   new ProviderAdapter.ProviderAdapterOpenSessionError({
-                    driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                    driver: CODEX_DRIVER_KIND,
                     providerSessionId: openInput.providerSessionId,
                     cause,
                   }),
@@ -676,8 +720,11 @@ describe("reviewed full access in a session", () => {
         digest: yield* Digest.Digest,
         fileSystem: yield* FileSystem.FileSystem,
         idAllocator: yield* IdAllocator.IdAllocatorV2,
-        serverConfig: yield* ProviderReplayHarness.makeReplayServerConfig(replay.scenario).pipe(
-          Effect.orDie,
+        serverConfig,
+        // Upstream v0.1.17's adapters take the sample usage store.
+        sampleUsage: yield* CodexSampleUsage.CodexSampleUsage.pipe(
+          Effect.provide(CodexSampleUsage.layer),
+          Effect.provideService(ServerConfig, serverConfig),
         ),
       });
       const runtime = yield* adapter.openSession({
@@ -710,7 +757,7 @@ describe("reviewed full access in a session", () => {
         });
       }
       if (t3Server) return { threadStarts, threadResumes, threadForks, notices: [] };
-      const events: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+      const events: Array<ProviderAdapter.ProviderAdapterEvent> = [];
       const terminal = yield* Deferred.make<void>();
       yield* runtime.events.pipe(
         Stream.runForEach((event) =>
@@ -718,21 +765,24 @@ describe("reviewed full access in a session", () => {
             events.push(event);
           }).pipe(
             Effect.andThen(
-              event.type === "turn.terminal" ? Deferred.succeed(terminal, undefined) : Effect.void,
+              event.type === "turn.terminal" ||
+                (input.reroute && event.type === "provider_turn.updated")
+                ? Deferred.succeed(terminal, undefined)
+                : Effect.void,
             ),
           ),
         ),
         Effect.forkScoped,
       );
       const now = yield* DateTime.now;
-      yield* runtime.startTurn({
+      const turn: ProviderAdapter.ProviderAdapterTurnInput = {
         appThread: {
           createdBy: "user",
           creationSource: "web",
           id: threadId,
           projectId: ProjectId.make(`project-${threadId}`),
           title: "Reviewed full access test",
-          providerInstanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+          providerInstanceId: CODEX_DEFAULT_INSTANCE_ID,
           modelSelection: MODEL_SELECTION,
           runtimeMode: "full-access",
           interactionMode: "default",
@@ -765,8 +815,16 @@ describe("reviewed full access in a session", () => {
         },
         modelSelection: MODEL_SELECTION,
         runtimePolicy: FULL_ACCESS,
-      });
+      };
+      yield* runtime.startTurn(turn);
       yield* Deferred.await(terminal);
+      if (input.reroute) {
+        const running = events.find((event) => event.type === "provider_turn.updated")!;
+        const error = yield* runtime
+          .steerTurn({ ...turn, providerTurnId: running.providerTurn.id })
+          .pipe(Effect.flip);
+        assert.equal(error._tag, "ProviderAdapterSteerDeclinedError");
+      }
       return {
         threadStarts,
         threadResumes,
@@ -780,11 +838,20 @@ describe("reviewed full access in a session", () => {
     }).pipe(
       Effect.scoped,
       Effect.provide(
-        Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer).pipe(
-          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-        ),
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          ServerSettings.layerTest(),
+        ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
       ),
     );
+
+  it.effect("declines a steer after Codex reroutes the pinned turn", () =>
+    run({ reviewed: false, t3Server: false, reroute: true }).pipe(
+      Effect.provideService(AstraPolicy, MODEL_SELECTION),
+      Effect.asVoid,
+    ),
+  );
 
   it.effect("reviews, exempts connectors and shows only the denial when the setting is on", () =>
     Effect.gen(function* () {
@@ -795,7 +862,7 @@ describe("reviewed full access in a session", () => {
           model: "gpt-5.4",
           threadSource: "user",
           config: {
-            ...CodexAdapterV2.CODEX_THREAD_CONFIG,
+            ...CodexAdapter.CODEX_THREAD_CONFIG,
             [THREAD_ENV_KEY]: appThreadId(true),
             "apps._default.default_tools_approval_mode": "approve",
             "mcp_servers.notion.default_tools_approval_mode": "approve",
@@ -824,7 +891,7 @@ describe("reviewed full access in a session", () => {
           cwd: "/workspace",
           model: "gpt-5.4",
           threadSource: "user",
-          config: { ...CodexAdapterV2.CODEX_THREAD_CONFIG, [THREAD_ENV_KEY]: appThreadId(false) },
+          config: { ...CodexAdapter.CODEX_THREAD_CONFIG, [THREAD_ENV_KEY]: appThreadId(false) },
         },
       ]);
       assert.deepEqual(
@@ -843,7 +910,7 @@ describe("reviewed full access in a session", () => {
           model: "gpt-5.4",
           threadSource: "user",
           config: {
-            ...CodexAdapterV2.CODEX_THREAD_CONFIG,
+            ...CodexAdapter.CODEX_THREAD_CONFIG,
             [THREAD_ENV_KEY]: appThreadId(reviewed),
             ...(reviewed
               ? {
@@ -862,7 +929,7 @@ describe("reviewed full access in a session", () => {
     cwd: "/workspace",
     model: "gpt-5.4",
     config: {
-      ...CodexAdapterV2.CODEX_THREAD_CONFIG,
+      ...CodexAdapter.CODEX_THREAD_CONFIG,
       [THREAD_ENV_KEY]: appThreadId(reviewed),
       ...(reviewed
         ? {
