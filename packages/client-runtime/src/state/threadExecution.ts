@@ -10,6 +10,7 @@ import {
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
   latestProviderTurnForAttempt,
+  limitsHoldNoticeId,
   PROVIDER_DISPLAY_NAMES,
   type ModelSelection,
   type ProviderDriverKind,
@@ -463,6 +464,8 @@ export function deriveResumableRunId(
       runtime?.lastErrorClass === "usage_limit" &&
       latestRootProviderFailure(run, projection.turnItems)?.class === "usage_limit");
   if (!resumable) return null;
+  // fork: limits, see FORK.md. Resume starts work the limits or a pause hold, as their notice says, not a new turn.
+  if (run.status === "interrupted" && heldByLimits(projection)) return null;
   // Without native resume the server can only resend a message the provider never received.
   if (
     runProviderSession(projection, run)?.capabilities.turns.supportsNativeResume === false &&
@@ -471,6 +474,14 @@ export function deriveResumableRunId(
     return null;
   }
   return run.id;
+}
+
+function heldByLimits(projection: Pick<ThreadStructure, "runs" | "turnItems">) {
+  const notices = new Set<string>(projection.turnItems.map((item) => item.id));
+  return projection.runs.some(
+    (run) =>
+      run.status === "queued" && run.queueHeld === true && notices.has(limitsHoldNoticeId(run.id)),
+  );
 }
 
 function runProviderSession(

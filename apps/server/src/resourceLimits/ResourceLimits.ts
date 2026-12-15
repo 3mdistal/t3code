@@ -9,6 +9,7 @@ import type {
   ResourceLimitsPause,
   ResourceLimitsState,
   ResourceLimitsStatus,
+  RunId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -197,6 +198,11 @@ export interface LimitsSnapshot {
   readonly moved: ReadonlyMap<ThreadId, MovedThread>;
   /** Threads whose runs start over the limits unless memory is critical (`standingThreads`), as of the last pass. */
   readonly standing: ReadonlySet<string>;
+  /**
+   * The queued runs Alice started by hand with Resume or Send now, with when, so they count as hers (`hersToRun`).
+   * A Resume writes no message to show it, and a message can't exist without a run of its own.
+   */
+  readonly resumed: ReadonlyMap<RunId, number>;
 }
 
 export type Admission =
@@ -231,6 +237,7 @@ const UNLIMITED: LimitsSnapshot = {
   waiting: [],
   moved: new Map(),
   standing: new Set(),
+  resumed: new Map(),
 };
 
 // A reference, like the pool catalog: harnesses without the limits admit everything.

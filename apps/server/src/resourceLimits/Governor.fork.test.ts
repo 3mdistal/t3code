@@ -5,6 +5,7 @@ import {
   CommandId,
   EnvironmentId,
   EventId,
+  limitsHoldNoticeId,
   MessageId,
   type OrchestrationMessageContext,
   OrchestratorMcpFailure,
@@ -2154,6 +2155,98 @@ it.effect("P3: past its first moments, Stop now doesn't interrupt anything new",
     });
     yield* governor.followPause;
     assert.deepEqual(yield* runs(threadId), ["starting"]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+/** A thread whose agent turn, with a follow-up queued behind it, Stop now has just interrupted and held. */
+const stoppedWithHeldWork = (threadId: ThreadId) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const governor = yield* makeGovernor;
+    yield* createThread(threadId);
+    yield* send(threadId, "agent work", agent);
+    yield* send(threadId, "agent follow-up", agent, "queue_after_active");
+    yield* TestClock.adjust("1 second");
+    yield* writePause("stop");
+    yield* governor.followPause;
+    const projection = yield* orchestrator.getThreadProjection(threadId);
+    // The notice the composer's Resume looks for, so that it starts this work (`deriveResumableRunId`).
+    const notices = new Set<string>(projection.turnItems.map((item) => item.id));
+    assert.isTrue(
+      projection.runs.some(
+        (run) => run.queueHeld === true && notices.has(limitsHoldNoticeId(run.id)),
+      ),
+    );
+    assert.deepEqual(yield* runs(threadId), ["interrupted", "queued:held", "queued:held"]);
+    yield* TestClock.adjust("1 second");
+    yield* orchestrator.dispatch({
+      type: "queue.resume",
+      commandId: CommandId.make(`resume:${threadId}`),
+      threadId,
+    });
+    assert.deepEqual(yield* runs(threadId), ["interrupted", "starting", "queued"]);
+    return governor;
+  });
+
+it.effect("P3: Resume during a fresh Stop now starts the held work, and the sweep leaves it", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread:p3:resume");
+    const governor = yield* stoppedWithHeldWork(threadId);
+    yield* TestClock.adjust("1 second");
+    yield* governor.followPause;
+    assert.deepEqual(yield* runs(threadId), ["interrupted", "starting", "queued"]);
+
+    // What her Resume released is hers, so the pause doesn't hold the rest of it either.
+    const next = yield* awaitRunUpdate(threadId, (run) => run.status === "starting");
+    yield* endRun(threadId);
+    yield* next;
+    assert.deepEqual(yield* runs(threadId), ["interrupted", "interrupted", "starting"]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("P3: Stop now asked for again after her Resume stops what it started", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread:p3:resume-then-stop");
+    const governor = yield* stoppedWithHeldWork(threadId);
+    yield* TestClock.adjust("1 second");
+    yield* writePause("stop");
+    yield* governor.followPause;
+    assert.deepEqual(yield* runs(threadId), [
+      "interrupted",
+      "interrupted",
+      "queued:held",
+      "queued:held",
+    ]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("P3: her Resume of a stopped turn with nothing held is hers too", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const governor = yield* makeGovernor;
+    const threadId = ThreadId.make("thread:p3:resume-stopped");
+    yield* createThread(threadId);
+    yield* send(threadId, "agent work", agent);
+    yield* endRun(threadId);
+    yield* writePause("stop");
+    yield* governor.followPause;
+    yield* TestClock.adjust("1 second");
+
+    const stopped = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("resume-stopped"),
+      threadId,
+      messageId: MessageId.make("message:resume-stopped"),
+      text: "",
+      attachments: [],
+      manualContinuationOfRunId: stopped.id,
+      dispatchMode: { type: "start_immediately" },
+      ...alice,
+    });
+    yield* TestClock.adjust("1 second");
+    yield* governor.followPause;
+    assert.deepEqual(yield* runs(threadId), ["interrupted", "starting"]);
   }).pipe(Effect.provide(layerTest)),
 );
 

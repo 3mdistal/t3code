@@ -1,7 +1,9 @@
 // fork: limits. The orchestrator's admission step at the places a run can start; see FORK.md.
 import type {
+  CommandId,
   OrchestrationV2DomainEvent,
   OrchestrationV2Run,
+  OrchestrationV2StoredEvent,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
@@ -11,12 +13,12 @@ import * as Effect from "effect/Effect";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
 import {
+  hersToRun,
   isBufferedWake,
   pauseOrder,
   pauseOrderNotice,
   type Provenance,
-  startsForAlice,
-  writtenDuringPause,
+  withResumes,
 } from "./policy.ts";
 import { ResourceLimits } from "./ResourceLimits.ts";
 
@@ -155,14 +157,17 @@ export const makeLimitsAdmission = Effect.gen(function* () {
     if (moved !== undefined)
       return yield* hold(run, { ...run, queueHeld: true }, moved, input.ordinal);
     if (input.admitted === true || message === undefined) return undefined;
-    const { pause } = yield* resourceLimits.read;
-    const alicesQueue = projection.runs.some((candidate) => {
-      if (candidate.status !== "queued") return false;
-      const queued = projection.messages.find((item) => item.id === candidate.userMessageId);
-      if (pause === null || queued === undefined) return startsForAlice(queued);
-      // While every agent is paused, only what she has typed since counts, and what's ahead of it in the queue goes first.
-      return writtenDuringPause(queued, DateTime.toEpochMillis(queued.createdAt), pause);
-    });
+    const { pause, resumed } = yield* resourceLimits.read;
+    // While every agent is paused, only what she has typed or resumed since counts, and what's ahead of it goes first.
+    const alicesQueue = projection.runs.some(
+      (candidate) =>
+        candidate.status === "queued" &&
+        hersToRun(
+          projection.messages.find((item) => item.id === candidate.userMessageId),
+          resumed.get(candidate.id),
+          pause,
+        ),
+    );
     if (alicesQueue) return undefined;
     const notice = yield* admit(
       projection.thread,
@@ -196,5 +201,33 @@ export const makeLimitsAdmission = Effect.gen(function* () {
     );
   });
 
-  return { pauseOrderMessage, newRunNotice, noticeEvent, holdQueuedRun, holdPreparedRun };
+  /**
+   * Resume or Send now: the queued runs it released count as hers from now (`hersToRun`), so the rest of the queue
+   * isn't held behind the first, and Stop now's sweep leaves them alone unless it's asked for again after. The
+   * governor's releases dispatch the same command under its own `limits:` IDs, and stay the agents'.
+   */
+  const startedByHand = Effect.fn("LimitsAdmission.startedByHand")(function* (
+    commandId: CommandId,
+    events: ReadonlyArray<OrchestrationV2StoredEvent>,
+  ) {
+    if (commandId.startsWith("limits:")) return;
+    const runIds = events.flatMap(({ event }) =>
+      event.type === "run.updated" && event.payload.status === "queued" ? [event.payload.id] : [],
+    );
+    if (runIds.length === 0) return;
+    const now = yield* Clock.currentTimeMillis;
+    yield* resourceLimits.update((snapshot) => ({
+      ...snapshot,
+      resumed: withResumes(snapshot.resumed, runIds, now),
+    }));
+  });
+
+  return {
+    pauseOrderMessage,
+    newRunNotice,
+    noticeEvent,
+    holdQueuedRun,
+    holdPreparedRun,
+    startedByHand,
+  };
 });

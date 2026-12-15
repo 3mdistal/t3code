@@ -41,6 +41,7 @@ import {
   GiB,
   headroomGiB,
   heldLaunchesNote,
+  hersToRun,
   type HostReading,
   interruptedNote,
   latestUserMessage,
@@ -66,7 +67,6 @@ import {
   stoppedWorkNoteQueued,
   TIMING,
   withDescendants,
-  writtenDuringPause,
 } from "./policy.ts";
 import { ProcessTree } from "./ProcessTree.ts";
 import {
@@ -263,7 +263,10 @@ export const make = Effect.fn("makeResourceLimitsGovernor")(function* () {
         : [],
     );
 
-  /** Whether Alice wrote this thread's latest message during the pause, which makes its work hers to keep. */
+  /**
+   * Whether Alice wrote this thread's latest message during the pause, or started its run with Resume since, which
+   * makes its work hers to keep.
+   */
   const hersSincePause = Effect.fn("ResourceLimitsGovernor.hersSincePause")(function* (
     threadId: ThreadId,
     pause: ResourceLimitsPause,
@@ -274,10 +277,9 @@ export const make = Effect.fn("makeResourceLimitsGovernor")(function* () {
     const latest = Option.isSome(records)
       ? latestUserMessage(records.value.messages, records.value.runs)
       : undefined;
-    return (
-      latest !== undefined &&
-      writtenDuringPause(latest, DateTime.toEpochMillis(latest.createdAt), pause)
-    );
+    if (latest === undefined) return false;
+    const { resumed } = yield* limits.read;
+    return hersToRun(latest, latest.runId === null ? undefined : resumed.get(latest.runId), pause);
   });
 
   /**

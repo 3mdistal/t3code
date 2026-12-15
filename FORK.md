@@ -952,6 +952,8 @@ Users read about it in the Memory and CPU limits section of `docs/user/remote-ac
   - `LoadBalancingSettings.tsx` shows each machine's limits under its row, and hands a lone machine to
     `MachineLimitsSection`. `settingsSearch.ts` adds search terms.
   - `packages/client-runtime/src/load-balancing.ts`: Auto balance skips a machine over its limits.
+    `state/threadExecution.ts`: `deriveResumableRunId` leaves the turn alone while the limits hold its queue, so
+    Resume starts that queue. `Orchestrator.ts` records a Resume or Send now with `startedByHand`.
   - `ProviderAdapter.ts` and `ClaudeAdapterV2.ts`: the optional `stopBackgroundTasks`, for Stop now.
   - `subagentProjection.ts`: `delegatedTaskProgress` counts a child held with a resume note as still working.
   - `orchestratorMcp.ts` in contracts adds `OrchestratorMcpHeldRun` and the optional `held` fields.
@@ -998,6 +1000,16 @@ Users read about it in the Memory and CPU limits section of `docs/user/remote-ac
     thread, with its older queue waiting again afterwards, or, when a turn is still running, behind what's already
     queued there, which then goes first. A thread she hasn't typed in keeps waiting. Resume and Send now still start
     a thread by hand, and agents have no tool for those.
+  - Resume and Send now count as hers, like a message she types then (`hersToRun`). On Dec 14 a Mac thread's Resume
+    made an empty "Resumed thread" turn instead of starting the work Stop now held, and Stop now, renewed every 15 to
+    27 s by a leftover job, interrupted each one. So the composer's Resume, on web and both mobile apps, starts the
+    held queue when a held run carries the limits' notice (`limitsHoldNoticeId`, read by `deriveResumableRunId`),
+    rather than continuing the interrupted turn; a queue only Stop holds, or a usage-limited run, still continues
+    first. The queued runs a Resume releases are remembered with its time in `LimitsSnapshot.resumed`
+    (`startedByHand`, in memory, the newest 200), since a Resume writes no message and a message can't exist without
+    its own run. Admission then holds none of that queue, and Stop now's sweep spares a thread whose latest turn she
+    resumed since its `at`, so a Stop now asked for after her Resume still stops it. The governor's releases use the
+    same command under `limits:` IDs and don't count. A restart forgets the record; its run is gone by then anyway.
   - Resuming goes through the normal line: one thread at a time, board rank first, under the memory limits.
   - Set it from any thread by typing `pause all`, `stop all` or `resume all` as the whole message. Only a message
     Alice types herself counts. The model never sees it, and it asks for no thread title: `pauseOrderMessage` sets the switch, and `dispatchMessage`
@@ -1088,6 +1100,8 @@ Users read about it in the Memory and CPU limits section of `docs/user/remote-ac
   - The interrupt and the note are separate dispatches, so a child that finalizes between them could give its parent
     a false "[interrupted]". A Codex turn waiting on Alice keeps its question and may keep a background command, since
     only an interrupt ends those.
+  - The limits' notice stays on a run after they release it, so if Alice later stops the turn ahead of it herself,
+    Resume starts that queue instead of continuing her stopped turn.
   - A held thread whose start keeps failing is tried again every pass, and in board-rank order everything behind
     it waits meanwhile. `passes.json` shows it as `start failed`.
   - A crash less than a second after a run is held can lose its place in the line. **Resume** still starts it. A
@@ -1101,7 +1115,8 @@ Users read about it in the Memory and CPU limits section of `docs/user/remote-ac
   `apps/server/src/orchestration-v2/LimitsSweepKeepsOpens.fork.test.ts`, `packages/shared/src/serverSettings.fork.test.ts`,
   `packages/client-runtime/src/load-balancing.fork.test.ts`,
   `packages/provider-core/src/server/subagentProjection.fork.test.ts`, `apps/server/src/mcp/heldRuns.fork.test.ts`,
-  `apps/server/src/mcp/typedInApps.fork.test.ts`, and `MachineLimits.logic.fork.test.ts`. `Governor.fork.test.ts` runs the real orchestrator with fake readings and a test clock.
+  `apps/server/src/mcp/typedInApps.fork.test.ts`, `packages/client-runtime/src/state/threadExecution.fork.test.ts`,
+  and `MachineLimits.logic.fork.test.ts`. `Governor.fork.test.ts` runs the real orchestrator with fake readings and a test clock.
   Its R7 tests and O20 cover standing threads. Its D tests cover `passes.json`: a pass's decision fields and a run of repeats as one entry (D1), the phase and
   thread a stuck await shows (D2), the 1,024-entry bound and a last server's `unfinished` pass (D3), and a failed
   `queue.resume` keeping its thread in line and off the linked machine, tried once a pass (D4), and failed starts

@@ -48,6 +48,8 @@ export const TIMING = {
   // Stop now keeps stopping turns this long, for any that were just starting when it was set. After that a turn
   // that's running got there through Alice, by her answer or her Resume.
   stopSweepMs: 30_000,
+  // The runs Alice started by hand that are remembered as hers; a queue is rarely more than a few deep.
+  maxResumes: 200,
   // A command's shell can take a moment to die after an interrupt, so what it left running is looked for this often,
   // for this long.
   orphanCheckMs: 2_000,
@@ -387,6 +389,38 @@ export const writtenDuringPause = (
   writtenAt: number,
   pause: ResourceLimitsPause,
 ) => startsForAlice(message) && writtenAt >= pause.at;
+
+/**
+ * Whether a run counts as Alice's: she typed its message (`startsForAlice`), or she started it herself with Resume or
+ * Send now (`resumedAt`, from `LimitsSnapshot.resumed`), which counts from then like a message she typed then. While
+ * paused, only what she did since the pause began counts, so a Stop now asked for after her Resume still stops it.
+ */
+export function hersToRun(
+  message: (Provenance & Pick<OrchestrationV2ConversationMessage, "createdAt">) | undefined,
+  resumedAt: number | undefined,
+  pause: ResourceLimitsPause | null,
+): boolean {
+  if (pause === null) return startsForAlice(message) || resumedAt !== undefined;
+  return (
+    (message !== undefined &&
+      writtenDuringPause(message, DateTime.toEpochMillis(message.createdAt), pause)) ||
+    (resumedAt !== undefined && resumedAt >= pause.at)
+  );
+}
+
+/** The runs started by hand, with these added at `at`, keeping the newest `TIMING.maxResumes`. */
+export function withResumes(
+  resumed: ReadonlyMap<RunId, number>,
+  runIds: ReadonlyArray<RunId>,
+  at: number,
+): ReadonlyMap<RunId, number> {
+  const next = new Map(resumed);
+  for (const runId of runIds) {
+    next.delete(runId);
+    next.set(runId, at);
+  }
+  return new Map([...next].slice(-TIMING.maxResumes));
+}
 
 /** Whether a message contains the phrase as whole words, ignoring case, punctuation and spacing. */
 export function hasPhrase(text: string, phrase = LAUNCH_ANYWAY_PHRASE): boolean {
