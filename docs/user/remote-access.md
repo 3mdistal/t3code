@@ -62,10 +62,12 @@ hands one thread short jobs as they arrive can write that file. Choose **Resume*
 a thread's composer to start its work now.
 While held work is starting one thread at a time, each thread still waiting shows its
 place in line and about when it should start at the top of its notice, updated as the
-threads ahead of it start. The time is an estimate, and it's left out while the thread
-ahead can't start. With a long line, places further back can take a few checks to catch
-up. If the line stops again, or T3 restarts, the notice goes back to saying why the
-thread is held within a few checks.
+threads ahead of it start. Both are estimates: with room to spare, a thread can start
+sooner than its place suggests. The time is left out while a thread ahead can't start.
+With a long line, places further back can take a few checks to catch up. If the line
+stops again, the notice goes back to saying why the thread is held within a few checks.
+After T3 restarts, a place it left is checked again: it comes off, or, while held work
+is still starting, is replaced by the thread's current place.
 To find out why held work hasn't started, read `resource-limits/passes.json` in the
 same folder: it records T3's recent checks, what was waiting, what started, and why
 nothing did.

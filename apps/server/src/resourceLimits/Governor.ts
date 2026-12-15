@@ -157,7 +157,7 @@ interface Placed {
 }
 
 const STATE_VERSION = 1;
-// Hold notices a pass refreshes at most; the rest wait for the next pass, front of the line first.
+// Hold notices a pass refreshes at most, clean-ups first, then the line from the front; the rest wait a pass.
 const MAX_PLACE_REFRESHES = 8;
 const MAX_INTERRUPTED_RUN_IDS = 50;
 // A helper thread takes the rank of the nearest thread above it that has one, this many levels up at most.
@@ -714,8 +714,8 @@ export const make = Effect.fn("makeResourceLimitsGovernor")(function* () {
   /**
    * Shows `place` on the notice of the thread's first held run, the one that starts when it's released, or takes it
    * off when `place` is null, and takes a place off every other notice: one a restart left, or one left on a run
-   * Alice reordered, cancelled, or that moved to the linked machine. A declined write is tried again once, read
-   * afresh. Undefined when it was declined twice.
+   * Alice reordered, cancelled, or that moved to the linked machine. A declined write, that clean-up's included, is
+   * tried again once, read afresh. Undefined when it was declined twice, so the caller keeps `before` to try again.
    */
   const showPlace = Effect.fn("ResourceLimitsGovernor.showPlace")(function* (
     threadId: ThreadId,
@@ -725,26 +725,33 @@ export const make = Effect.fn("makeResourceLimitsGovernor")(function* () {
   ) {
     let queue = heldRuns;
     for (let attempt = 0; ; attempt++) {
+      let declined = false;
       if (before !== undefined && !queue.some((run) => run.id === before.runId)) {
         const run = yield* projections.getRun(threadId, before.runId);
         const notice = yield* projections.getTurnItem({ threadId, itemId: before.noticeId });
-        if (run !== undefined && notice?.type === "system_notice") {
-          yield* rewriteNotice(run, notice, null);
+        // A run that started keeps its place, so only a held or cancelled run's comes off.
+        if (
+          (run?.status === "cancelled" || (run?.status === "queued" && run.queueHeld === true)) &&
+          notice?.type === "system_notice" &&
+          !(yield* rewriteNotice(run, notice, null))
+        ) {
+          declined = true;
         }
       }
-      if (queue.length === 0) return null;
-      const records = yield* projections.getThreadRecords(
-        threadId,
-        ["messages", "turnItems"],
-        heldRunRecordFilter(queue),
-      );
-      const first = firstHeldRun(queue, records);
-      let declined = false;
-      for (const run of queue) {
-        const notice = holdNotice(records, run.id);
-        if (notice === undefined) continue;
-        const shown = run === first ? (place?.text ?? null) : null;
-        if (!(yield* rewriteNotice(run, notice, shown))) declined = true;
+      let first: OrchestrationV2Run | undefined;
+      if (queue.length > 0) {
+        const records = yield* projections.getThreadRecords(
+          threadId,
+          ["messages", "turnItems"],
+          heldRunRecordFilter(queue),
+        );
+        first = firstHeldRun(queue, records);
+        for (const run of queue) {
+          const notice = holdNotice(records, run.id);
+          if (notice === undefined) continue;
+          const shown = run === first ? (place?.text ?? null) : null;
+          if (!(yield* rewriteNotice(run, notice, shown))) declined = true;
+        }
       }
       if (!declined) {
         return first === undefined || place === null
@@ -1212,11 +1219,11 @@ export const make = Effect.fn("makeResourceLimitsGovernor")(function* () {
     const standingFailed = starts.some(
       (start) => standing.has(start.threadId) && start.resume === "failed",
     );
-    // A standing start that keeps failing holds up the standing threads behind it, but not the rest.
-    const lane =
-      moving && !standingFailed
-        ? rest.filter((item) => standing.has(item.entry.threadId) && waitingHere(item))
-        : [];
+    // A standing start that keeps failing holds up the standing threads behind it, which keep their places without
+    // times, but not the rest.
+    const lane = moving
+      ? ready.filter((item) => standing.has(item.entry.threadId) && waitingHere(item))
+      : [];
     const ranked = moving
       ? order.ranked
           .map(({ item }) => item)
@@ -1226,11 +1233,14 @@ export const make = Effect.fn("makeResourceLimitsGovernor")(function* () {
     let nextAt =
       lastReleaseAt === null ? now : Math.max(now, lastReleaseAt + TIMING.releaseSpacingMs);
     // Each standing start counts as a release, so the rest start spaced from the last of them.
-    if (lane.length > 0) {
+    if (lane.length > 0 && !standingFailed) {
       nextAt = Math.max(nextAt, now + lane.length * TIMING.passMs + TIMING.releaseSpacingMs);
     }
     const line = [
-      ...lane.map((item, index) => ({ item, startsAt: now + (index + 1) * TIMING.passMs })),
+      ...lane.map((item, index) => ({
+        item,
+        startsAt: standingFailed ? null : now + (index + 1) * TIMING.passMs,
+      })),
       ...ranked.map((item, index) => ({
         item,
         startsAt: stalled ? null : nextAt + index * TIMING.releaseSpacingMs,
@@ -1255,8 +1265,11 @@ export const make = Effect.fn("makeResourceLimitsGovernor")(function* () {
       ),
     );
     const shown = new Map(yield* Ref.get(placed));
+    const all = [...new Set([...wanted.keys(), ...shown.keys(), ...unchecked])];
+    // A place that must come off, and a restart's check, go before places that only moved, front of the line first.
+    const mustCheck = (threadId: ThreadId) => !wanted.has(threadId) || unchecked.has(threadId);
     let refreshes = 0;
-    for (const threadId of new Set([...wanted.keys(), ...shown.keys(), ...unchecked])) {
+    for (const threadId of [...all.filter(mustCheck), ...all.filter((id) => !mustCheck(id))]) {
       const place = wanted.get(threadId) ?? null;
       const before = shown.get(threadId);
       // Released, it keeps the place it showed, which is still true.

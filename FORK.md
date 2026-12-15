@@ -878,8 +878,10 @@ Users read about it in the Memory and CPU limits section of `docs/user/remote-ac
   in line, expected at about 10:20 PM." On Dec 14 a thread third in line after `resume all` showed only its 8:07 PM
   pause notice for three minutes, and Alice read it as held again. The time is an estimate, not a bound: the next
   release plus 90 s a place, but releases are only checked on passes (15 s, up to 60 s when the sampler is quiet), and
-  with room to grow one can start every pass. Standing threads lead the line, one a pass. While the head's start keeps
-  failing (D4), the places stay and the times go, so a retry each pass rewrites nothing. The places are worked out
+  with room to grow one can start every pass. The place is an estimate too: with room, a pass can start a standing
+  thread and then the line's next, so a thread can start sooner than its place says. Standing threads lead the line,
+  one a pass. While the head's start keeps failing (D4), the places stay and the times go, so a retry each pass
+  rewrites nothing; a failing standing start does the same for the standing threads. The places are worked out
   after the overflow step, so a thread that moved to the linked machine drops out and loses its place, even once its
   run here is cancelled.
 - The governor rewrites the notice in place (`showPlace`, the same turn item and position), as a `cleanup` event so the
@@ -887,9 +889,11 @@ Users read about it in the Memory and CPU limits section of `docs/user/remote-ac
   to the minute, the held queue's runs and positions as inspected, and the latest hold. So an unchanged line costs no
   read, and Alice reordering or cancelling held messages moves the place to the run that now starts first. A write
   commits only over the notice as read (text and `updatedAt`), so a newer hold's notice isn't overwritten; a declined
-  write is read again and tried once more, and otherwise tried next pass. A place goes on only while the run is held,
+  write, the clean-up of a cancelled or moved run's notice included, is read again and tried once more, and otherwise
+  tried next pass. A place goes on only while the run is held,
   comes off a held or cancelled run, and stays on a run that started, where it's still true. A pass refreshes at most
-  8 threads, front of the line first. After a restart, every held thread's notices are checked for a place the last
+  8 threads: places that must come off and restart checks first, then the line from the front. After a restart,
+  every held thread's notices are checked for a place the last
   server left, and a thread stays to be checked until a check succeeds or it's no longer held. `held.reason` in
   `task_status` reads the same notice through the same lookup (`firstHeldRun` in `mcp/heldRuns.ts`).
 - A message an outside app sends for her counts as her own when the app is on the machine's
@@ -1109,6 +1113,9 @@ Users read about it in the Memory and CPU limits section of `docs/user/remote-ac
     only an interrupt ends those.
   - A held thread whose start keeps failing is tried again every pass, and in board-rank order everything behind
     it waits meanwhile. `passes.json` shows it as `start failed`.
+  - If T3 restarts after a move to the linked machine cancels a thread's run here but before the pass takes the place
+    off that run's notice, the place stays, since a restart only checks threads still held. The overflow mover commits
+    the cancel first, and changing that is outside the place-in-line work.
   - A crash less than a second after a run is held can lose its place in the line. **Resume** still starts it. A
     refused launch whose session has already closed stays unmatched (`resource-limits.inbox-unmatched`), with no note.
   - Mobile has no Load balancing settings, so limits are edited from web or desktop. Mobile's Resume starts held
@@ -1125,8 +1132,9 @@ Users read about it in the Memory and CPU limits section of `docs/user/remote-ac
   thread a stuck await shows (D2), the 1,024-entry bound and a last server's `unfinished` pass (D3), and a failed
   `queue.resume` keeping its thread in line and off the linked machine, tried once a pass (D4), and failed starts
   kept when a switched-off pass starts more than it lists (D5). P10 covers the place in line: a standing and ranked
-  line, a reorder and cancel, a declined write, a move during the spacing and a restart; D4 also checks that failing
-  starts rewrite nothing.
+  line with a failing standing start, a reorder and cancel, a declined write and a declined clean-up, clean-ups ahead
+  of a full pass of moved places, a move during the spacing and a restart; D4 also checks that failing starts rewrite
+  nothing.
 
 ### Held threads move to a linked machine (`limits:`)
 
