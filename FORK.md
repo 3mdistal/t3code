@@ -1758,10 +1758,9 @@ broken, even if another account in the pool works.
   optional `shouldRunHostWork`, which `apps/server/src/provider/ProviderHostLive.ts` fills.
 - `apps/server/src/mcp/OrchestratorMcpService.ts`: `resolveTargetRechecking` reads the pool after the recheck.
 - There's no migration, event type or setting.
-- Tests: `ProviderPoolDispatch.fork.test.ts`, the timer cases in `managedProvider.fork.test.ts`, the recheck cases in
-  `ProviderPoolFailover.integration.fork.test.ts`, `onUsageLimit` in `ProviderPoolFailover.fork.test.ts`,
-  `recheckablePoolMembers` in `ProviderPoolRouting.fork.test.ts`, and the delegation case in
-  `OrchestratorMcpService.fork.test.ts`.
+- Tests: `ProviderPoolDispatch.fork.test.ts`, the timer cases in `managedProvider.fork.test.ts`, the recheck and
+  reset cases in `ProviderPoolFailover.integration.fork.test.ts`, `recheckablePoolMembers` in
+  `ProviderPoolRouting.fork.test.ts`, and the delegation case in `OrchestratorMcpService.fork.test.ts`.
 
 ## Dropped patches
 

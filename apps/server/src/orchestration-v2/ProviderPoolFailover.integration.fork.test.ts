@@ -294,15 +294,23 @@ const settings = {
   providerPools: poolSettings,
 };
 
+type PublishedRead = Effect.Effect<ReadonlyArray<ServerProvider>>;
+
 const makeCatalog = (
   providers: Ref.Ref<ReadonlyArray<ServerProvider>>,
   providerPools: ProviderPoolSettings = poolSettings,
   recheck: (instanceId: ProviderInstanceId) => Effect.Effect<void> = () => Effect.void,
-) =>
-  Layer.succeed(ProviderPoolCatalog, {
-    getPublishedProviders: Ref.get(providers).pipe(
-      Effect.map((members) => withProviderPools({ providers: members, providerPools })),
-    ),
+  /** When set, the next read of the published providers returns this instead, once. */
+  nextRead: Ref.Ref<PublishedRead | null> | null = null,
+) => {
+  const published: PublishedRead = Ref.get(providers).pipe(
+    Effect.map((members) => withProviderPools({ providers: members, providerPools })),
+  );
+  return Layer.succeed(ProviderPoolCatalog, {
+    getPublishedProviders:
+      nextRead === null
+        ? published
+        : Ref.getAndSet(nextRead, null).pipe(Effect.flatMap((read) => read ?? published)),
     markLimited: ({ instanceId, until }) =>
       Ref.update(providers, (members) =>
         members.map((member) =>
@@ -311,6 +319,7 @@ const makeCatalog = (
       ),
     recheck,
   });
+};
 
 const makeRegistry = (
   keys: { readonly first: string; readonly second: string },
@@ -638,13 +647,31 @@ it.live("moves a limited shared-home turn to the other account with a native res
 it.live.each([
   {
     name: "fails the run with the pool's earliest reset when every account is cooling",
+    key: "pool-failover-cooling",
     broken: false,
+    afterFailover: "pool",
   },
-  { name: "counts a broken account's reset once a recheck finds it cooling", broken: true },
-])("$name", ({ broken }) =>
+  {
+    name: "counts a broken account's reset once a recheck finds it cooling",
+    key: "pool-failover-cooling-recheck",
+    broken: true,
+    afterFailover: "pool",
+  },
+  {
+    name: "keeps the failure's own reset when the pool is gone after the failover",
+    key: "pool-failover-cooling-gone",
+    broken: false,
+    afterFailover: "gone",
+  },
+  {
+    name: "keeps the failure's own reset when the pool can't be read after the failover",
+    key: "pool-failover-cooling-unreadable",
+    broken: false,
+    afterFailover: "unreadable",
+  },
+] as const)("$name", ({ key, broken, afterFailover }) =>
   Effect.scoped(
     Effect.gen(function* () {
-      const key = broken ? "pool-failover-cooling-recheck" : "pool-failover-cooling";
       const cwd = yield* checkpointWorkspace(key);
       const threadId = ThreadId.make(`thread:${key}`);
       const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
@@ -664,6 +691,14 @@ it.live.each([
         Ref.update(providers, (members) =>
           members.map((member) => (member.instanceId === second ? sibling : member)),
         );
+      // The failover reads the pool once more after its command lands, to find the earliest reset.
+      const nextRead = yield* Ref.make<PublishedRead | null>(null);
+      const readAfterFailover: PublishedRead | null =
+        afterFailover === "gone"
+          ? Ref.get(providers)
+          : afterFailover === "unreadable"
+            ? Effect.die("provider catalog closed")
+            : null;
       const { projection, shell } = yield* Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
@@ -681,28 +716,36 @@ it.live.each([
           ProviderReplayHarness.layerWithRegistry(
             { name: key },
             makeRegistry({ first: "claude:home:first", second: "claude:home:second" }, state),
-            { settings, poolCatalog: makeCatalog(providers, poolSettings, recheck) },
+            {
+              settings,
+              poolCatalog: makeCatalog(providers, poolSettings, recheck, nextRead),
+              poolFailoverDispatch: (dispatch) => (command) =>
+                dispatch(command).pipe(Effect.tap(() => Ref.set(nextRead, readAfterFailover))),
+            },
           ),
         ),
       );
+      const resetAt = afterFailover === "pool" ? siblingResetAt : failureResetAt;
 
       assert.equal(projection.runs[0]?.providerInstanceId, first);
       assert.equal(projection.runs[0]?.status, "failed");
       assert.lengthOf(projection.attempts, 1);
       const error = projection.turnItems.find((item) => item.type === "error");
-      assert.equal(error?.type === "error" ? error.failure.resetAt : null, siblingResetAt);
+      assert.equal(error?.type === "error" ? error.failure.resetAt : null, resetAt);
       const notice = projection.turnItems.find((item) => item.type === "system_notice");
       assert.match(
         notice?.type === "system_notice" ? notice.message : "",
         /^Every account in the .+ pool is unavailable\. Limited: Claude until .+; Claude - Work until .+\.$/,
       );
-      assert.equal(shell?.usageLimitResetAt, siblingResetAt);
+      assert.equal(shell?.usageLimitResetAt, resetAt);
       const armed = limitRecoveryCommand(shell!, true, nowMs);
       assert.equal(armed?.type, "thread.metadata.update");
       assert.equal(
         armed?.type === "thread.metadata.update" ? armed.limitRecovery?.resetAt : null,
-        siblingResetAt,
+        resetAt,
       );
+      // The replacement read was used, not left waiting for a read that never came.
+      assert.isNull(yield* Ref.get(nextRead));
     }),
   ),
 );
