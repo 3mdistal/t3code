@@ -33,6 +33,8 @@ interface ProviderSnapshotState {
   readonly enrichmentGeneration: number;
   // null preserves an explicitly cleared plan across probes and enrichment.
   readonly usageAuthLabel: string | null | undefined;
+  // fork: checkedAt dates the complete reading. Track changed ticks separately for ordering.
+  readonly latestUsageTickMs?: number | undefined;
   readonly checked: boolean;
   // False while an explicit refresh holds publication for its one-shot enrichment.
   readonly published: boolean;
@@ -125,7 +127,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   readonly checkProvider: Effect.Effect<ServerProvider, ServerSettingsError>;
   readonly checkUsageLimits?: Effect.Effect<UsageLimitsProbeResult>;
   /** fork: dispatch needs the latest probe result even when a previous one succeeded. See FORK.md. */
-  readonly requireCurrentUsage?: boolean;
+  readonly requireCurrentUsage?: (usage: NonNullable<ServerProvider["usageLimits"]>) => boolean;
   /** While usage reads probeFailed, the interval reruns only `checkUsageLimits`, not the full check. */
   readonly recoverUsageOnInterval?: boolean;
   readonly invalidateUsageCache?: Effect.Effect<void>;
@@ -161,7 +163,20 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   // fork: a failed or empty probe must invalidate any cached allowance. See FORK.md.
   const unreadableUsage = (usage: ServerProvider["usageLimits"]) =>
     input.requireCurrentUsage &&
-    (!usage || usage.unavailable || usage.needsUsageAccess || usage.windows.length === 0);
+    (!usage || usage.unavailable || usage.needsUsageAccess || !input.requireCurrentUsage(usage));
+  // A late successful probe cannot supersede a newer notification. A failed
+  // probe still invalidates the allowance, even if the last tick was healthy.
+  const afterProbe = (state: ProviderSnapshotState, probed: ServerProvider["usageLimits"]) => {
+    const published = state.snapshot.usageLimits;
+    if (unreadableUsage(probed)) return probed;
+    if (
+      state.latestUsageTickMs !== undefined &&
+      probed &&
+      Date.parse(probed.checkedAt) <= state.latestUsageTickMs
+    )
+      return published;
+    return resolveUsageLimitsAfterProbe({ published, probed });
+  };
   const usageRefreshQueued = yield* Ref.make<symbol | null>(null);
   const changesPubSub = yield* Effect.acquireRelease(
     PubSub.unbounded<ServerProvider>(),
@@ -389,10 +404,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
               : probedSnapshot.usageLimits === undefined &&
                   state.snapshot.usageLimits !== usageBeforeProbe
                 ? state.snapshot.usageLimits
-                : resolveUsageLimitsAfterProbe({
-                    published: state.snapshot.usageLimits,
-                    probed: probedSnapshot.usageLimits,
-                  });
+                : afterProbe(state, probedSnapshot.usageLimits);
           const workspaceId =
             usageLimits === probedSnapshot.usageLimits
               ? undefined
@@ -424,6 +436,10 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
             { snapshot: next, generation: nextGeneration },
             {
               snapshot: next,
+              latestUsageTickMs:
+                !switchedAccount && usageLimits === state.snapshot.usageLimits
+                  ? state.latestUsageTickMs
+                  : undefined,
               enrichmentGeneration: nextGeneration,
               usageAuthLabel,
               checked: true,
@@ -461,6 +477,13 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       const snapshotToPublish = yield* Ref.modify(snapshotStateRef, (state) => {
         const complete = update.complete && update.windows.length > 0;
         const previous = state.snapshot.usageLimits;
+        const tickMs = Date.parse(update.checkedAt);
+        if (
+          input.requireCurrentUsage &&
+          !update.needsUsageAccess &&
+          tickMs < (state.latestUsageTickMs ?? Date.parse(previous?.checkedAt ?? ""))
+        )
+          return [null, state] as const;
         const usageLimits = update.needsUsageAccess
           ? previous?.needsUsageAccess
             ? previous
@@ -470,12 +493,18 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
             : // fork: a partial tick cannot establish or renew a full quota reading. See FORK.md.
               unreadableUsage(previous)
               ? previous
-              : applyUsageLimitsUpdate({
-                  previous,
-                  update,
-                  checkedAt:
-                    input.requireCurrentUsage && previous ? previous.checkedAt : update.checkedAt,
-                });
+              : input.requireCurrentUsage &&
+                  (!Number.isFinite(tickMs) ||
+                    update.windows.some(
+                      (w) => !Number.isFinite(w.usedPercent) || w.usedPercent < 0,
+                    ))
+                ? undefined
+                : applyUsageLimitsUpdate({
+                    previous,
+                    update,
+                    checkedAt:
+                      input.requireCurrentUsage && previous ? previous.checkedAt : update.checkedAt,
+                  });
         const { auth } = state.snapshot;
         const label = update.windows.length > 0 ? update.authLabel : undefined;
         const relabel =
@@ -493,6 +522,12 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
           {
             ...state,
             snapshot,
+            latestUsageTickMs:
+              !input.requireCurrentUsage || complete || update.needsUsageAccess || !usageLimits
+                ? undefined
+                : usageLimits === previous
+                  ? state.latestUsageTickMs
+                  : tickMs,
             usageAuthLabel: label ?? (complete ? null : state.usageAuthLabel),
           },
         ] as const;
@@ -588,13 +623,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
         probedAuth !== undefined &&
         (differs(probedAuth.email?.toLowerCase(), state.snapshot.auth.email?.toLowerCase()) ||
           differs(probedAuth.workspaceId, state.snapshot.auth.workspaceId));
-      const usageLimits =
-        probedSwitched || unreadableUsage(probed)
-          ? probed
-          : resolveUsageLimitsAfterProbe({
-              published: state.snapshot.usageLimits,
-              probed,
-            });
+      const usageLimits = probedSwitched ? probed : afterProbe(state, probed);
       const baseAuth = state.snapshot.auth;
       let nextAuth = baseAuth;
       if (probedSwitched && probedAuth) {
@@ -637,7 +666,17 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       const published = state.published || probedSwitched;
       return [
         published ? snapshot : null,
-        { ...state, snapshot, usageAuthLabel, enrichmentGeneration, published },
+        {
+          ...state,
+          snapshot,
+          usageAuthLabel,
+          enrichmentGeneration,
+          published,
+          latestUsageTickMs:
+            !probedSwitched && usageLimits === state.snapshot.usageLimits
+              ? state.latestUsageTickMs
+              : undefined,
+        },
       ] as const;
     });
     if (next !== null) {

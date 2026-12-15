@@ -127,7 +127,7 @@ describe("makeManagedServerProvider", () => {
           Effect.map((usageLimits) => ({ ...refreshedSnapshot, usageLimits })),
         ),
         checkUsageLimits: Ref.get(limits),
-        requireCurrentUsage: true,
+        requireCurrentUsage: (usage) => usage.windows.some((w) => w.id === "primary"),
         refreshOnInterval: false,
       });
       yield* Stream.take(provider.streamChanges, 1).pipe(Stream.runDrain);
@@ -149,6 +149,24 @@ describe("makeManagedServerProvider", () => {
       const updated = (yield* provider.getSnapshot).usageLimits;
       assert.equal(updated?.windows[0]?.usedPercent, 100);
       assert.equal(updated?.checkedAt, healthy.checkedAt);
+      for (const refresh of [provider.refreshUsage!(), provider.refresh]) {
+        yield* Ref.set(limits, {
+          checkedAt: "2026-04-10T00:09:00.000Z",
+          windows: [{ ...healthy.windows[0], usedPercent: 90 }],
+        });
+        yield* refresh;
+        assert.deepEqual((yield* provider.getSnapshot).usageLimits, updated);
+      }
+      yield* Ref.set(limits, { ...tick, windows: [{ ...healthy.windows[0], id: "secondary" }] });
+      yield* provider.refreshUsage!();
+      yield* provider.applyUsageLimits({ ...tick, windows: healthy.windows });
+      assert.deepEqual(
+        (yield* provider.getSnapshot).usageLimits?.windows.map((w) => w.id),
+        ["secondary"],
+      );
+      yield* Ref.set(limits, { ...healthy, checkedAt: "2026-04-10T00:11:00.000Z" });
+      yield* provider.refresh;
+      assert.deepEqual((yield* provider.getSnapshot).usageLimits?.windows, healthy.windows);
       yield* Ref.set(limits, undefined);
       yield* provider.refreshUsage!();
       yield* provider.applyUsageLimits({ ...tick, windows: healthy.windows });

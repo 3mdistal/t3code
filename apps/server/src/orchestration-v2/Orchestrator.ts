@@ -264,6 +264,12 @@ const isMessageQuestionAnswer = Schema.is(
   Schema.Union([TrimmedNonEmptyString, Schema.NonEmptyArray(TrimmedNonEmptyString)]),
 );
 
+// fork: an armed recovery belongs to the next sweep until it can actually start.
+class RecoveryAdmissionPending extends Schema.TaggedError<RecoveryAdmissionPending>()(
+  "RecoveryAdmissionPending",
+  { message: Schema.String },
+) {}
+
 export class OrchestratorDispatchError extends Schema.TaggedError<OrchestratorDispatchError>()(
   "OrchestratorDispatchError",
   {
@@ -393,6 +399,7 @@ export class OrchestratorSteerBlockedByQuestionError extends Schema.TaggedError<
   }
 }
 
+const isRecoveryAdmissionPending = Schema.is(RecoveryAdmissionPending);
 const isOrchestratorDispatchError = Schema.is(OrchestratorDispatchError);
 
 /** The ceiling refusal under however many dispatch errors wrapped it on the way out. */
@@ -9421,6 +9428,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }));
     const shouldQueue =
       (queueBehindRun !== undefined || heldByLimits !== undefined) && startsOrQueuesRun; // fork: limits, see FORK.md.
+    // fork: the last limited run blocks ordinary queue delivery. Do not put its
+    // own continuation behind that hold or consume its deterministic receipt.
+    if (astra && command.usageLimitContinuationOfRunId !== undefined && shouldQueue) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: new RecoveryAdmissionPending({
+          message: heldByLimits ?? "Waiting to resume the limited run.",
+        }),
+      });
+    }
     // An explicit pick queued ahead reaches the thread only when its run starts. A goal or
     // restart command that stops the active run goes first, so nothing queued applies before it.
     // Buffered provider wakes drain output their own provider already produced.
@@ -19239,7 +19257,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           if (
             cause._tag === "OrchestratorThreadAboveModeLimitError" ||
             cause._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
-            cause._tag === "OrchestratorSteerBlockedByQuestionError"
+            cause._tag === "OrchestratorSteerBlockedByQuestionError" ||
+            (cause._tag === "OrchestratorDispatchError" && isRecoveryAdmissionPending(cause.cause))
           ) {
             return yield* cause;
           }

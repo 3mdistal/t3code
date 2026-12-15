@@ -1698,6 +1698,70 @@ const astraProviderAt = (now: number): ServerProvider => ({
 });
 
 it.live(
+  "keeps the same Astra recovery command retryable until a fresh reading and delivers once",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("thread:astra-reset");
+        const cwd = yield* checkpointWorkspace("astra-reset");
+        const time = makeAdvancingClock(yield* Clock.Clock);
+        const now = yield* Clock.currentTimeMillis;
+        const state = yield* Ref.make<PoolAdapterState>({
+          failNextStart: DateTime.formatIso(DateTime.makeUnsafe(now + minutes(10))),
+          holdTurn: null,
+          started: [],
+        });
+        const providers = yield* Ref.make<ReadonlyArray<ServerProvider>>([astraProviderAt(now)]);
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          yield* createThread(threadId, cwd, codex);
+          const failed = yield* awaitRunStatus(threadId, "failed");
+          yield* sendMessage(threadId, "limited");
+          yield* Fiber.join(failed);
+          yield* worker.drain();
+          const shell = (yield* orchestrator.getThreadShell(threadId))!;
+          yield* orchestrator.dispatch(limitRecoveryCommand(shell, true, now)!);
+          yield* time.advance(minutes(11));
+          const command = () =>
+            Effect.gen(function* () {
+              const armed = (yield* orchestrator.getThreadShell(threadId))!;
+              return limitRecoveryCommand(armed, true, yield* Clock.currentTimeMillis)!;
+            });
+          const resume = yield* command();
+          const refusal = yield* orchestrator.dispatch(resume).pipe(Effect.flip);
+          assert.include(String(refusal.cause), "quota");
+          assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 1);
+          assert.deepEqual(yield* command(), resume);
+          yield* Ref.set(providers, [astraProviderAt(yield* Clock.currentTimeMillis)]);
+          const completed = yield* awaitRunStatus(threadId, "completed");
+          yield* orchestrator.dispatch(resume);
+          yield* Fiber.join(completed);
+          yield* worker.drain();
+          yield* orchestrator.dispatch(resume);
+          assert.deepEqual(
+            (yield* orchestrator.getThreadProjection(threadId)).runs.map((r) => r.status),
+            ["failed", "completed"],
+          );
+          assert.lengthOf((yield* Ref.get(state)).started, 2);
+        }).pipe(
+          Effect.provide(
+            ProviderReplayHarness.layerWithRegistry(
+              { name: "astra-reset" },
+              makeRegistry({ first: "claude:first", second: "claude:second" }, state, true),
+              {
+                settings: { ...settings, providerPools: {} },
+                poolCatalog: makeCatalog(providers, {}),
+              },
+            ).pipe(Layer.provide(Layer.succeed(AstraPolicy, astra))),
+          ),
+          Effect.provideService(Clock.Clock, time.clock),
+        );
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.live(
   "routes a saved thread, queued schedule and delegated child once under the deployment policy",
   () =>
     Effect.scoped(
