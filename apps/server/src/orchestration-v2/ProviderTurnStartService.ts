@@ -1,3 +1,5 @@
+import { AstraPolicy, astraRefusal } from "../provider/AstraPolicy.ts"; // fork: see FORK.md.
+import { ProviderPoolCatalog } from "./ProviderPoolCatalog.ts"; // fork: see FORK.md.
 import { WORKSPACE_MISSING_ERROR_CODE, missingWorkspaceMessage } from "@t3tools/contracts";
 import {
   classifyCodexManagedError,
@@ -493,6 +495,9 @@ export const layer: Layer.Layer<
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
+    // fork: see FORK.md.
+    const astra = yield* AstraPolicy;
+    const catalog = yield* ProviderPoolCatalog;
     const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
     const worktreeRestore = yield* ThreadWorktreeRestore;
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree(
@@ -1199,6 +1204,31 @@ export const layer: Layer.Layer<
           });
         },
       );
+      // fork: a prepared run or retry can bypass selection routing. Never open a stale session. See FORK.md.
+      if (astra) {
+        const refusal =
+          run.providerInstanceId !== astra.instanceId ||
+          providerThread.providerInstanceId !== astra.instanceId ||
+          providerThread.driver !== "codex" ||
+          !modelSelectionsEqual(run.modelSelection, astra)
+            ? "This saved attempt predates the Astra policy. Send a new message to continue."
+            : astraRefusal(
+                astra,
+                yield* catalog.getPublishedProviders,
+                DateTime.toEpochMillis(yield* DateTime.now),
+                yield* serverSettings.getSettings.pipe(Effect.orDie),
+                projection.thread.projectId,
+              );
+        if (refusal) {
+          yield* settleStartFailure({
+            signal: "astra-policy",
+            title: "Astra policy blocked this turn",
+            error: new Error(refusal),
+            message: refusal,
+          });
+          return;
+        }
+      }
       if (
         expandAssistantCitationsForProvider(providerMessage.text).length >
         PROVIDER_SEND_TURN_MAX_INPUT_CHARS

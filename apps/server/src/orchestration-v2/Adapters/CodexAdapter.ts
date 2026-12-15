@@ -1,3 +1,4 @@
+import { AstraPolicy, astraCodexArgs } from "../../provider/AstraPolicy.ts"; // fork: see FORK.md.
 import * as CodexSampleUsage from "../../usage/CodexSampleUsage.ts";
 import {
   recordCodexSteers,
@@ -2252,7 +2253,10 @@ export const openCodexAppServerClient: (
   }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
   const { command, unit } = yield* makeCodexAppServerSpawnCommand({
     command: binaryPath,
-    args,
+    args:
+      (yield* AstraPolicy)?.instanceId === input.instanceId
+        ? [...args, ...astraCodexArgs(input.settings.setupMode === "managed")]
+        : args, // fork: see FORK.md.
     env: environment,
     threadId: input.threadId,
   }).pipe(Effect.provideService(AgentScope, agentScope));
@@ -2478,6 +2482,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           settings: resolvedRuntime?.config ?? adapterOptions.settings,
           environment: resolvedRuntime?.environment ?? adapterOptions.environment,
         });
+        const astra = yield* AstraPolicy; // fork: see FORK.md.
         const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
         const codexZone = codexTimeZone(resolvedRuntime?.environment ?? adapterOptions.environment);
         const additionalContextByThread = yield* Ref.make(
@@ -8609,6 +8614,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 context.promptPending === false)) &&
             Option.isSome(decodeLateInterrupt(message));
           if (code !== "serverOverloaded" && !lateInterrupt) return false;
+          // fork: this adapter-local retry bypasses account admission. See FORK.md.
+          if (astra) return false;
           const reason = lateInterrupt ? "lateInterrupt" : "capacity";
           const maxAttempts = lateInterrupt
             ? CODEX_LATE_INTERRUPT_MAX_RETRIES
@@ -9139,6 +9146,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     turnInput.runtimePolicy,
                     mcpServerNames,
                   ),
+                  ...(astra ? { modelSelection: astra } : {}), // fork: see FORK.md.
                   reasoningEffort: codexReasoningEffort(models, turnInput.modelSelection),
                 }),
               }).pipe(withAppServerDeadline("thread/resume"));
@@ -9692,7 +9700,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         ) {
           const serviceTier =
             adapterOptions.resolveRuntime === undefined
-              ? getCodexServiceTierOptionValue(modelSelection)
+              ? getCodexServiceTierOptionValue(astra ?? modelSelection) // fork: see FORK.md.
               : undefined;
           if (serviceTier === undefined) return;
           const applied = yield* client

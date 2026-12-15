@@ -45,6 +45,45 @@ headless, and agents may install and test freely on the Mac Mini.
 
 Each entry says what the patch is for, the files it touches, and the tests that prove it.
 
+### Pin automatic launches to Astra (`fork:`)
+
+The optional server environment variable `T3_ASTRA_INSTANCE` names **one concrete Codex instance ID**
+(for example `codex`). Use the ID from the owning server's provider list, never a display name or pool ID.
+Unset leaves ordinary model selection and failover intact. Use a dedicated server because this affects every
+caller on it. Remote clients follow the receiving server's policy. Configure every linked server separately.
+
+For rollout after approval, first let active turns, native background jobs and delegated tasks finish. Check
+that the selected account is signed in, enabled for each project and lists `gpt-6.3-astra` with High reasoning.
+Use the normal first-party Codex runtime without custom endpoints, launch overrides or independently configured
+agent hooks. Set the variable in the environment that **starts the server** and fully restart that host.
+
+- Windows desktop can inherit a user variable set with
+  `[Environment]::SetEnvironmentVariable('T3_ASTRA_INSTANCE','codex','User')` after signing out and back in.
+  For a WSL backend also add `T3_ASTRA_INSTANCE` to the colon-separated Windows `WSLENV`, preserving other entries.
+- On macOS set `T3_ASTRA_INSTANCE` in the LaunchAgent's `EnvironmentVariables` or run
+  `launchctl setenv T3_ASTRA_INSTANCE codex` before opening the desktop app for this login.
+- On cloud or headless hosts set `T3_ASTRA_INSTANCE=codex` in the server service environment and restart it
+  through its supervisor. Setting it in a project's terminal does not change a running server.
+
+Verify the server log says `Astra dispatch policy enabled` with the intended ID before releasing schedules.
+To roll back, remove the variable from that launcher and restart after work drains. No data migration is needed.
+Existing project settings, schedules and history stay intact. A thread can remember its new selection after use.
+
+[The policy](apps/server/src/provider/AstraPolicy.ts) overrides even explicit picks. A saved selection, MCP
+target or scheduled message can look exactly like a person's choice. There is no trusted per-step exception
+in this patch. Keep the policy on for automation. A helper or launch may still fail earlier in caller validation.
+The orchestrator uses normal provider handoffs, command receipts and permission checks. Queued work holds when
+unavailable. A blocked start fails visibly, including stale prepared attempts. Check the thread before retrying,
+then resume the held queue or send a new message once availability returns. No automatic account substitution.
+Availability uses published health and known limits, so the provider can still reject a request.
+
+Codex gets High and Standard (`default`). Subscription sharing omits the tier as required by that transport.
+The server disables native child spawning, low-effort prompt suggestions and adapter-local retries that bypass
+admission. Delegate through T3 instead. T3 text helpers also use the pin. This governs T3 dispatch, not independent
+CLIs, external workflow scripts, or provider-internal processing. The fork tests in
+[pool dispatch](apps/server/src/orchestration-v2/ProviderPoolFailover.integration.fork.test.ts) and
+[text generation](apps/server/src/textGeneration/AstraPolicy.fork.test.ts) use simulated providers.
+
 ### Claude prompts end when their callback is superseded (`fork:`)
 
 An accepted steer retires the root permission or question callbacks that preceded it. The old tool is denied

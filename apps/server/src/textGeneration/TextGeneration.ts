@@ -1,3 +1,7 @@
+// fork: see FORK.md.
+import { AstraPolicy, astraRefusal } from "../provider/AstraPolicy.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as Option from "effect/Option";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -69,6 +73,9 @@ const resolveInstance = (
 
 /** @public */
 export const make = Effect.gen(function* () {
+  // fork: use published health including limits recorded after a turn. See FORK.md.
+  const astra = yield* AstraPolicy;
+  const published = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
   const sourceControl = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -83,6 +90,40 @@ export const make = Effect.gen(function* () {
       modelSelection: ModelSelection,
     ) => Effect.Effect<A, TextGenerationError>,
   ) {
+    // fork: titles, review guides and other helpers bypass turn dispatch. See FORK.md.
+    if (astra) {
+      const unavailable = (detail: string) => new TextGenerationError({ operation, detail });
+      const providers = Option.isSome(published)
+        ? yield* published.value.getPublishedProviders
+        : [];
+      const settings = yield* serverSettings.getSettings.pipe(
+        Effect.mapError(() => unavailable("Could not check the Astra policy settings.")),
+      );
+      const refusal = astraRefusal(
+        astra,
+        providers,
+        DateTime.toEpochMillis(yield* DateTime.now),
+        settings,
+        projectId,
+      );
+      if (refusal) return yield* unavailable(refusal);
+      const provider = providers.find((candidate) => candidate.instanceId === astra.instanceId);
+      const instance = yield* registry.getInstance(astra.instanceId);
+      if (
+        !provider ||
+        !isProviderTextGenerationCapable(provider) ||
+        provider.models.find((m) => m.slug === astra.model)?.supportsTextGeneration === false ||
+        instance?.driverKind !== "codex" ||
+        !instance.enabled ||
+        (operation === "generateReviewGuide" && !instance.investigatesCheckout)
+      ) {
+        return yield* unavailable("The pinned Astra instance cannot perform this operation.");
+      }
+      return yield* installationGate.execute(
+        astra.instanceId,
+        invoke(instance.textGeneration, astra),
+      );
+    }
     const textGenerator = yield* textGenerators.runner(selection.instanceId);
     const rejectedId = selection.instanceId;
     if (textGenerator !== undefined && operation !== "generateReviewGuide") {

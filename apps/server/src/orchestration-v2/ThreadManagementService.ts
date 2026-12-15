@@ -1,3 +1,4 @@
+import { AstraPolicy } from "../provider/AstraPolicy.ts"; // fork: see FORK.md.
 import type {
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -695,6 +696,7 @@ const FORCE_STOP_RELEASE_WAIT = "10 seconds";
 const isForceStopThreadError = Schema.is(OrchestrationV2ForceStopThreadError);
 
 const make = Effect.gen(function* () {
+  const astra = yield* AstraPolicy; // fork: see FORK.md.
   const observe = yield* HistoryReads.HistoryReads;
   const threadDispatch = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -723,11 +725,15 @@ const make = Effect.gen(function* () {
             : serverSettings.getSettings.pipe(
                 Effect.orDie,
                 Effect.flatMap((current) =>
-                  resolveProjectProviderInstanceEnabled(current, input.projectId, input.instanceId)
+                  resolveProjectProviderInstanceEnabled(
+                    current,
+                    input.projectId,
+                    astra?.instanceId ?? input.instanceId,
+                  ) // fork: see FORK.md.
                     ? Effect.void
                     : new ThreadManagementProviderInstanceDisabledError({
                         projectId: input.projectId,
-                        instanceId: input.instanceId,
+                        instanceId: astra?.instanceId ?? input.instanceId, // fork: see FORK.md.
                       }),
                 ),
               ),
