@@ -37,6 +37,7 @@ import {
   type PauseOrder,
   pausedReason,
   type Provenance,
+  recentOutsideStops,
   startsForAlice,
   TIMING,
   waitingReason,
@@ -209,17 +210,20 @@ const ADMITTED: Admission = { admitted: true };
 
 /** Who pressed Stop now: T3 when it wrote the `at` itself, otherwise something outside it. */
 interface OutsideStops {
-  /** Every Stop now `at` accounted for: T3's own, recorded before it writes the file, and each one read since. */
-  readonly known: ReadonlyArray<number>;
+  /** The Stop now `at` last read from the file, already accounted for; null when the file holds none. */
+  readonly onDisk: number | null;
+  /** Stop nows T3 is writing or has written and no read has seen yet. */
+  readonly ours: ReadonlyArray<number>;
   /** When each Stop now from outside T3 was first read, within the streak window. */
   readonly pressedAt: ReadonlyArray<number>;
   /** The streak has been logged; cleared once it ends. */
   readonly warned: boolean;
-  /** Threads whose notice already named the streak during this pause. */
-  readonly told: ReadonlySet<ThreadId>;
 }
 
-const MAX_KNOWN_STOPS = 64;
+// Each `setPause` reads the file first, which sees T3's previous write, so only a few are ever unseen.
+const MAX_OWN_STOPS = 16;
+// Telling a thread again is harmless, so the oldest are forgotten past this.
+const MAX_TOLD_THREADS = 256;
 
 export const isOff = (snapshot: LimitsSnapshot, now: number) =>
   snapshot.offUntil !== null && snapshot.offUntil > now;
@@ -275,10 +279,12 @@ export class ResourceLimits extends Context.Reference<{
   readonly overflow: Effect.Effect<OverflowMover | null>;
   readonly setOverflow: (mover: OverflowMover) => Effect.Effect<void>;
   /**
-   * The line naming a streak of Stop nows from outside T3, for the notice of a thread a pause stops or holds. Once per
-   * thread per pause, so it's undefined after that, and whenever there's no pause or no streak.
+   * The line naming a streak of Stop nows from outside T3, for the notice of a thread a pause stops or holds.
+   * Undefined once the thread has been shown it this pause, and whenever there's no pause or no streak.
    */
   readonly outsideStopNotice: (threadId: ThreadId) => Effect.Effect<string | undefined>;
+  /** The thread's notice now shows that line, so it's spent until the pause ends. */
+  readonly outsideStopShown: (threadId: ThreadId) => Effect.Effect<void>;
   /** Reads the switch again, since other processes can set it too. */
   readonly refreshPause: Effect.Effect<ResourceLimitsPause | null>;
   readonly status: Effect.Effect<ResourceLimitsStatus | undefined>;
@@ -295,6 +301,7 @@ export class ResourceLimits extends Context.Reference<{
     overflow: Effect.succeed(null),
     setOverflow: () => Effect.void,
     outsideStopNotice: () => Effect.undefined,
+    outsideStopShown: () => Effect.void,
     refreshPause: Effect.succeed(null),
     status: Effect.undefined,
     read: Effect.succeed(UNLIMITED),
@@ -322,13 +329,16 @@ const make = Effect.fn("makeResourceLimits")(function* () {
     pause: initialPause,
     moved,
   });
-  // A Stop now already set at startup may have been T3's own before a restart, so it doesn't count.
+  // The Stop now already set at startup is a baseline nobody is credited with: T3 may have written it before a
+  // restart. The count and the threads told start over with each start.
   const outsideStops = yield* Ref.make<OutsideStops>({
-    known: initialPause?.mode === "stop" ? [initialPause.at] : [],
+    onDisk: initialPause?.mode === "stop" ? initialPause.at : null,
+    ours: [],
     pressedAt: [],
     warned: false,
-    told: new Set(),
   });
+  // Threads whose notice already named the streak during this pause.
+  const told = new Set<ThreadId>();
   const overflow = yield* Ref.make<OverflowMover | null>(null);
 
   const movedHold = Effect.fn("ResourceLimits.movedHold")(function* (threadId: ThreadId) {
@@ -377,6 +387,8 @@ const make = Effect.fn("makeResourceLimits")(function* () {
       if (launcher != null && (yield* launchAnywayIn(launcher))) return ADMITTED;
     }
     const outsideLine = pause === null ? undefined : yield* outsideStopNotice(input.thread.id);
+    // The hold notice is written with the command that asked for this admission.
+    if (outsideLine !== undefined) yield* outsideStopShown(input.thread.id);
     const updated = yield* Ref.updateAndGet(snapshot, (latest) =>
       latest.waiting.some((entry) => entry.threadId === input.thread.id)
         ? {
@@ -420,19 +432,23 @@ const make = Effect.fn("makeResourceLimits")(function* () {
     pause: ResourceLimitsPause | null,
   ) {
     const now = yield* Clock.currentTimeMillis;
+    if (pause === null) yield* Effect.sync(() => told.clear());
     const started = yield* Ref.modify(outsideStops, (current) => {
-      const pressed = pause?.mode === "stop" && !current.known.includes(pause.at);
-      const pressedAt = (pressed ? [...current.pressedAt, now] : current.pressedAt).filter(
-        (at) => now - at < TIMING.outsideStopWindowMs,
-      );
+      const stopAt = pause?.mode === "stop" ? pause.at : null;
+      const pressed =
+        stopAt !== null && stopAt !== current.onDisk && !current.ours.includes(stopAt);
+      const recent = recentOutsideStops(current.pressedAt, now);
+      // A streak that has thinned out ends here, even when this read starts the next one.
+      const warned = current.warned && outsideStopStreak(recent, now) !== null;
+      const pressedAt = pressed ? [...recent, now] : recent;
       const streak = outsideStopStreak(pressedAt, now);
       return [
-        streak !== null && !current.warned ? streak : null,
+        streak !== null && !warned ? streak : null,
         {
-          known: pressed ? [...current.known, pause.at].slice(-MAX_KNOWN_STOPS) : current.known,
+          onDisk: stopAt,
+          ours: current.ours.filter((at) => at !== stopAt),
           pressedAt,
           warned: streak !== null,
-          told: pause === null ? new Set<ThreadId>() : current.told,
         },
       ];
     });
@@ -448,14 +464,23 @@ const make = Effect.fn("makeResourceLimits")(function* () {
   const outsideStopNotice = Effect.fn("ResourceLimits.outsideStopNotice")(function* (
     threadId: ThreadId,
   ) {
-    if ((yield* Ref.get(snapshot)).pause === null) return undefined;
-    const now = yield* Clock.currentTimeMillis;
-    return yield* Ref.modify(outsideStops, (current) => {
-      const streak = outsideStopStreak(current.pressedAt, now);
-      if (streak === null || current.told.has(threadId)) return [undefined, current];
-      return [outsideStopLine(streak), { ...current, told: new Set([...current.told, threadId]) }];
-    });
+    if ((yield* Ref.get(snapshot)).pause === null || told.has(threadId)) return undefined;
+    const streak = outsideStopStreak(
+      (yield* Ref.get(outsideStops)).pressedAt,
+      yield* Clock.currentTimeMillis,
+    );
+    return streak === null ? undefined : outsideStopLine(streak);
   });
+
+  const outsideStopShown = (threadId: ThreadId) =>
+    Effect.sync(() => {
+      told.delete(threadId);
+      told.add(threadId);
+      for (const oldest of told) {
+        if (told.size <= MAX_TOLD_THREADS) break;
+        told.delete(oldest);
+      }
+    });
 
   const refreshPause = readPause.pipe(
     Effect.tap((pause) => Ref.update(snapshot, (latest) => ({ ...latest, pause }))),
@@ -466,7 +491,8 @@ const make = Effect.fn("makeResourceLimits")(function* () {
     if ((yield* Ref.get(snapshot)).limits === null) {
       return { supported: false, saved: false, wasPaused: false };
     }
-    const saved = yield* readPause;
+    // Read as every other read is, so a Stop now from outside that this replaces is still counted.
+    const saved = yield* refreshPause;
     const wasPaused = saved !== null;
     if (order === "resume") {
       yield* fs.remove(pauseFile).pipe(Effect.ignore);
@@ -480,14 +506,22 @@ const make = Effect.fn("makeResourceLimits")(function* () {
         ? saved
         : { mode: order, at: yield* Clock.currentTimeMillis };
     // Known before the file is written, so a read of the switch in between doesn't take it for a press from outside.
-    if (pause.mode === "stop") {
+    const ownStop = pause.mode === "stop" ? pause.at : null;
+    if (ownStop !== null) {
       yield* Ref.update(outsideStops, (current) => ({
         ...current,
-        known: [...current.known, pause.at].slice(-MAX_KNOWN_STOPS),
+        ours: [...current.ours, ownStop].slice(-MAX_OWN_STOPS),
       }));
     }
     const written = yield* writeJson(pauseFile, { version: 1, ...pause });
     if (written) yield* Ref.update(snapshot, (latest) => ({ ...latest, pause }));
+    else if (ownStop !== null) {
+      // The rename never happened, so nothing of T3's holds that `at`.
+      yield* Ref.update(outsideStops, (current) => ({
+        ...current,
+        ours: current.ours.filter((at) => at !== ownStop),
+      }));
+    }
     return { supported: true, saved: written, wasPaused };
   });
 
@@ -520,6 +554,7 @@ const make = Effect.fn("makeResourceLimits")(function* () {
     overflow: Ref.get(overflow),
     setOverflow: (mover: OverflowMover) => Ref.set(overflow, mover),
     outsideStopNotice,
+    outsideStopShown,
     refreshPause,
     status,
     read: Ref.get(snapshot),

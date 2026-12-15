@@ -1793,12 +1793,16 @@ it.effect("P3: Stop now asked for again sweeps again, and stops what she started
   }).pipe(Effect.provide(layerTest)),
 );
 
+/**
+ * What each stop shows in the thread. The timeline hides the request and shows its result, and runs here never reach
+ * a provider, so each is stopped while starting.
+ */
 const interruptReasons = (threadId: ThreadId) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const projection = yield* orchestrator.getThreadProjection(threadId);
     return projection.turnItems.flatMap((item) =>
-      item.type === "run_interrupt_request" ? [item.message] : [],
+      item.type === "run_interrupt_result" ? [item.message] : [],
     );
   });
 
@@ -1838,8 +1842,12 @@ it.effect(
       yield* createThread(fresh);
       const fromOutside = writePause("stop");
 
-      // Two aren't a streak.
-      const logs = [...(yield* stopAgain(fromOutside)), ...(yield* stopAgain(fromOutside))];
+      // Two aren't a streak, however often the same one is read.
+      const logs = [
+        ...(yield* stopAgain(fromOutside)),
+        ...(yield* stopAgain(Effect.void)),
+        ...(yield* stopAgain(fromOutside)),
+      ];
       assert.deepEqual(yield* interruptReasons(worker), [
         "All agents were stopped.",
         "All agents were stopped.",
@@ -1895,6 +1903,29 @@ it.effect("P8: T3's own `stop all`, however often, isn't counted as outside", ()
     yield* send(fresh, "agent work", agent);
     assert.notInclude((yield* notices(fresh)).join("\n"), "outside T3");
     assert.notInclude(logs, STREAK_LOG);
+
+    // A third from outside still counts when T3's own Stop now replaces it before the switch is next read.
+    const limits = yield* ResourceLimits.ResourceLimits;
+    logs.push(...(yield* stopAgain(Effect.andThen(fromOutside, limits.setPause("stop")))));
+    assert.include((yield* interruptReasons(worker)).at(-1), "pressed 3 times");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("P8: a streak that thins out ends, and the next one is logged again", () =>
+  Effect.gen(function* () {
+    const { governor, stopAgain } = yield* stoppedAgain(ThreadId.make("thread:p8:streaks"));
+    const fromOutside = writePause("stop");
+    const logs: Array<string> = [];
+    for (let press = 0; press < 3; press += 1) logs.push(...(yield* stopAgain(fromOutside)));
+    assert.deepEqual(
+      logs.filter((name) => name === STREAK_LOG),
+      [STREAK_LOG],
+    );
+
+    // Read again only once the first press has left the window, as the next arrives: two left plus the new one.
+    yield* TestClock.adjust(TIMING.outsideStopWindowMs - 70_000);
+    const next = yield* logged(Effect.andThen(fromOutside, governor.followPause));
+    assert.include(next, STREAK_LOG);
   }).pipe(Effect.provide(layerTest)),
 );
 

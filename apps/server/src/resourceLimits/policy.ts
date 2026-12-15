@@ -535,12 +535,16 @@ export interface OutsideStopStreak {
   readonly lastAt: number;
 }
 
+/** The Stop nows from outside T3 still inside the streak window. */
+export const recentOutsideStops = (pressedAt: ReadonlyArray<number>, now: number) =>
+  pressedAt.filter((at) => now - at < TIMING.outsideStopWindowMs);
+
 /** The Stop nows from outside T3 seen in the window, once there are enough of them to say so; null below that. */
 export function outsideStopStreak(
   pressedAt: ReadonlyArray<number>,
   now: number,
 ): OutsideStopStreak | null {
-  const recent = pressedAt.filter((at) => now - at < TIMING.outsideStopWindowMs);
+  const recent = recentOutsideStops(pressedAt, now);
   if (recent.length < TIMING.outsideStopCount) return null;
   return { count: recent.length, lastAt: Math.max(...recent) };
 }

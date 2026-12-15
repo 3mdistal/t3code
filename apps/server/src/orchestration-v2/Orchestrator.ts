@@ -16320,7 +16320,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         completedAt: now,
         updatedAt: now,
         type: "run_interrupt_result",
-        message: "Run interrupted before provider start",
+        // fork: limits, see FORK.md. The timeline hides the request, so a stop's reason shows here.
+        message: command.reason ?? "Run interrupted before provider start",
       };
       yield* emitEvent({
         type: "turn-item.updated",
