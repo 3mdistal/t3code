@@ -1,4 +1,4 @@
-import { AstraPolicy } from "../AstraPolicy.ts"; // fork: see FORK.md.
+import { AstraPolicy, astraUsageReadable } from "../AstraPolicy.ts"; // fork: see FORK.md.
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
 import { CodexSettings, ProviderDriverKind } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -375,7 +375,9 @@ export const CodexDriver: ProviderDriver<
         return provider;
       }),
       checkUsageLimits,
-      requireCurrentUsage: (yield* AstraPolicy)?.instanceId === instanceId, // fork: see FORK.md.
+      ...((yield* AstraPolicy)?.instanceId === instanceId
+        ? { requireCurrentUsage: astraUsageReadable }
+        : {}), // fork: see FORK.md.
       awaitEnrichmentOnRefresh: true,
       enrichSnapshot: ({ settings, snapshot, publishSnapshot }) =>
         resolveMaintenance().pipe(

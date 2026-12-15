@@ -83,7 +83,9 @@ need to verify and consume it once, without granting the next message, a child o
 Use a Codex CLI subscription login that reports usage. ChatGPT subscription sharing currently reports no readable
 quota and stays blocked. The pinned account needs a successful reading less than five minutes old with a primary
 allowance and future resets. Any applicable full window, failed read or unknown capacity holds dispatch. Refresh
-usage after a reset or a long idle period, then choose Resume or Send now. Pending messages stay queued. Helpers
+usage after a reset or a long idle period, then choose Resume or Send now. Pending messages stay queued.
+An armed automatic continuation waits for admission before consuming its command ID. The next sweep retries it.
+Partial usage updates can report exhaustion but cannot establish a missing primary window or extend freshness. Helpers
 cannot queue, and a refusal after preparation or during a context transfer can still fail visibly. Check the
 thread before retrying. Another process can spend quota between the last published reading and a provider call.
 

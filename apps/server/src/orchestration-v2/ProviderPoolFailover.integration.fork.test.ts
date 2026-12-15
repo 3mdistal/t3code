@@ -37,10 +37,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import {
-  buildCodexTurnStartParams,
-  CodexProviderCapabilitiesV2,
-} from "./Adapters/CodexAdapterV2.ts";
+import { buildCodexTurnStartParams } from "./Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -55,7 +53,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import { ProviderPoolCatalog } from "./ProviderPoolCatalog.ts";
-import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 import * as ModelManifest from "../provider/ModelManifest.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
@@ -91,17 +89,17 @@ function makePoolAdapter(
   state: Ref.Ref<PoolAdapterState>,
   kind = driver,
   background = false,
-): ProviderAdapter.ProviderAdapterV2["Service"] {
+): ProviderAdapter.ProviderAdapter["Service"] {
   const driver = kind;
   return {
     instanceId,
     driver,
-    getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+    getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
     openSession: (sessionInput) =>
       Effect.gen(function* () {
         const sessionScope = yield* Effect.scope;
-        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
         const now = yield* DateTime.now;
         const providerSession: OrchestrationV2ProviderSession = {
           id: sessionInput.providerSessionId,
@@ -110,7 +108,7 @@ function makePoolAdapter(
           status: "ready",
           cwd: sessionInput.runtimePolicy.cwd ?? "/fallback",
           model: sessionInput.modelSelection.model,
-          capabilities: CodexProviderCapabilitiesV2,
+          capabilities: CodexProviderCapabilities,
           createdAt: now,
           updatedAt: now,
           lastError: null,
@@ -254,7 +252,7 @@ function makePoolAdapter(
 }
 
 const makeInstance = (
-  adapter: ProviderAdapter.ProviderAdapterV2["Service"],
+  adapter: ProviderAdapter.ProviderAdapter["Service"],
   continuationKey: string,
 ): ProviderInstance => ({
   instanceId: adapter.instanceId,
@@ -1696,6 +1694,70 @@ const astraProviderAt = (now: number): ServerProvider => ({
     },
   ],
 });
+
+it.live(
+  "keeps the same Astra recovery command retryable until a fresh reading and delivers once",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("thread:astra-reset");
+        const cwd = yield* checkpointWorkspace("astra-reset");
+        const time = makeAdvancingClock(yield* Clock.Clock);
+        const now = yield* Clock.currentTimeMillis;
+        const state = yield* Ref.make<PoolAdapterState>({
+          failNextStart: DateTime.formatIso(DateTime.makeUnsafe(now + minutes(10))),
+          holdTurn: null,
+          started: [],
+        });
+        const providers = yield* Ref.make<ReadonlyArray<ServerProvider>>([astraProviderAt(now)]);
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          yield* createThread(threadId, cwd, codex);
+          const failed = yield* awaitRunStatus(threadId, "failed");
+          yield* sendMessage(threadId, "limited");
+          yield* Fiber.join(failed);
+          yield* worker.drain();
+          const shell = (yield* orchestrator.getThreadShell(threadId))!;
+          yield* orchestrator.dispatch(limitRecoveryCommand(shell, true, now)!);
+          yield* time.advance(minutes(11));
+          const command = () =>
+            Effect.gen(function* () {
+              const armed = (yield* orchestrator.getThreadShell(threadId))!;
+              return limitRecoveryCommand(armed, true, yield* Clock.currentTimeMillis)!;
+            });
+          const resume = yield* command();
+          const refusal = yield* orchestrator.dispatch(resume).pipe(Effect.flip);
+          assert.include(String(refusal.cause), "quota");
+          assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 1);
+          assert.deepEqual(yield* command(), resume);
+          yield* Ref.set(providers, [astraProviderAt(yield* Clock.currentTimeMillis)]);
+          const completed = yield* awaitRunStatus(threadId, "completed");
+          yield* orchestrator.dispatch(resume);
+          yield* Fiber.join(completed);
+          yield* worker.drain();
+          yield* orchestrator.dispatch(resume);
+          assert.deepEqual(
+            (yield* orchestrator.getThreadProjection(threadId)).runs.map((r) => r.status),
+            ["failed", "completed"],
+          );
+          assert.lengthOf((yield* Ref.get(state)).started, 2);
+        }).pipe(
+          Effect.provide(
+            ProviderReplayHarness.layerWithRegistry(
+              { name: "astra-reset" },
+              makeRegistry({ first: "claude:first", second: "claude:second" }, state, true),
+              {
+                settings: { ...settings, providerPools: {} },
+                poolCatalog: makeCatalog(providers, {}),
+              },
+            ).pipe(Layer.provide(Layer.succeed(AstraPolicy, astra))),
+          ),
+          Effect.provideService(Clock.Clock, time.clock),
+        );
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
 
 it.live(
   "routes a saved thread, queued schedule and delegated child once under the deployment policy",

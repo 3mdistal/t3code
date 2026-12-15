@@ -90,17 +90,39 @@ export function astraRefusal(
   return quota && `${target} ${quota}`;
 }
 
+// A complete probe must cover Astra's primary window before any partial tick
+// can update it. Validate at the probe time, leaving age checks to dispatch.
+export function astraUsageReadable(usage: NonNullable<ServerProvider["usageLimits"]>): boolean {
+  const at = Date.parse(usage.checkedAt);
+  const windows = astraWindows(usage);
+  return (
+    Number.isFinite(at) &&
+    !usage.unavailable &&
+    !usage.needsUsageAccess &&
+    windows.some((window) => window.id === "primary" && window.kind !== "other") &&
+    windows.every(
+      (window) =>
+        Number.isFinite(window.usedPercent) &&
+        window.usedPercent >= 0 &&
+        Date.parse(window.resetsAt ?? "") > at,
+    )
+  );
+}
+
+const astraWindows = (usage: NonNullable<ServerProvider["usageLimits"]>) =>
+  usage.windows.filter(
+    (window) =>
+      (window.modelIds === undefined || window.modelIds.includes(MODEL)) &&
+      (window.providerIds === undefined || window.providerIds.includes("codex")),
+  );
+
 export function astraQuotaRefusal(
   provider: Pick<ServerProvider, "usageLimits" | "limitedUntil">,
   now: number,
 ): string | undefined {
   const usage = provider.usageLimits;
   const checkedAt = Date.parse(usage?.checkedAt ?? "");
-  const windows = usage?.windows.filter(
-    (window) =>
-      (window.modelIds === undefined || window.modelIds.includes(MODEL)) &&
-      (window.providerIds === undefined || window.providerIds.includes("codex")),
-  );
+  const windows = usage && astraWindows(usage);
   if (
     providerLimitedUntilMs(provider, now) !== null ||
     usage?.zeroSpendCap ||
@@ -111,18 +133,10 @@ export function astraQuotaRefusal(
   // A reset invalidates the reading. Only a new report can confirm capacity.
   if (
     !usage ||
-    usage.unavailable ||
-    usage.needsUsageAccess ||
-    !Number.isFinite(checkedAt) ||
+    !astraUsageReadable(usage) ||
     checkedAt > now ||
     now - checkedAt >= Duration.toMillis(DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL) ||
-    !windows?.some((window) => window.id === "primary" && window.kind !== "other") ||
-    windows.some(
-      (window) =>
-        !Number.isFinite(window.usedPercent) ||
-        window.usedPercent < 0 ||
-        !(Date.parse(window.resetsAt ?? "") > now),
-    )
+    windows?.some((window) => Date.parse(window.resetsAt ?? "") <= now)
   ) {
     return "Refresh usage limits to confirm available quota before retrying.";
   }
