@@ -1525,6 +1525,9 @@ the URL out. A finished assistant reply now links a bare `#123`, or `owner/repo#
    from an issue by its number, so this link carries upstream's reference marker: clicking it checks GitHub and
    opens the pull request, or the issue when it isn't one.
 
+For `PR 123` without a hash, T3 links the whole phrase only when exactly one known repository has that pull
+request. Multiple threads can link the same change. T3 never guesses or breaks a tie for this spelling.
+
 The thread's repository is the one its linked pull requests belong to, or else its project's GitHub repository.
 Nothing else links: a number past the highest T3 has seen there, a number two other repositories share, and
 anything in code or already in a link stay as written. GitHub's own grammar decides what counts as a reference, so

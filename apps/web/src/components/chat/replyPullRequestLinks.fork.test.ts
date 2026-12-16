@@ -28,6 +28,30 @@ const urls = (text: string, from: ReplyPullRequestSources) =>
   findReplyPullRequestLinks(text, from).map((link) => [link.text, link.url, link.reference]);
 
 describe("findReplyPullRequestLinks", () => {
+  it("counts the same pull request linked from several threads only once", () => {
+    const from = sources({ known: [pr(APP, 12), pr(APP, 12)] });
+    expect(urls("(PR 12), PR  12.", from)).toEqual([
+      ["PR 12", `${APP}/pull/12`, false],
+      ["PR  12", `${APP}/pull/12`, false],
+    ]);
+  });
+
+  it("never guesses or breaks a tie for PR followed by a number", () => {
+    const own = pr(APP, 12);
+    const from = sources({
+      thread: [own],
+      known: [own, pr(CONFIG, 12)],
+      projectRepositoryUrl: APP,
+    });
+    expect(urls("PR 12 and PR 11", from)).toEqual([]);
+    expect(urls("#12", from)).toEqual([["#12", `${APP}/pull/12`, false]]);
+  });
+
+  it("requires a standalone PR and a whole positive number", () => {
+    const from = sources({ known: [pr(APP, 12)] });
+    expect(urls("APR 12, PR12, PR 012, PR 12abc, PR 12.3, PR 12/34, PR\n12", from)).toEqual([]);
+  });
+
   it("links a number to the thread's own pull request first", () => {
     const own = pr(CONFIG, 434);
     expect(urls("Merged #434.", sources({ thread: [own], known: [own, pr(APP, 434)] }))).toEqual([
@@ -113,6 +137,30 @@ function linked(markdown: string, from: ReplyPullRequestSources) {
 
 describe("reply pull request links in Markdown", () => {
   const from = sources({ known: [pr(APP, 8962)], projectRepositoryUrl: APP });
+
+  it("links the parenthesized references in both Sync updates across projects", () => {
+    const sync = sources({ known: [pr(APP, 10944)], projectRepositoryUrl: VAULT });
+    for (const text of [
+      "See the review document (PR 10944).",
+      "The review document (PR 10944) is on the row.",
+    ]) {
+      expect(linked(text, sync)).toEqual([["PR 10944", `${APP}/pull/10944`, undefined]]);
+    }
+  });
+
+  it("keeps both spellings in reading order and skips links and code", () => {
+    expect(
+      linked(
+        "PR 8962, PR #8962, PR 8962. [PR 8962](https://example.com) `PR 8962`\n\n~~~\nPR 8962\n~~~",
+        from,
+      ),
+    ).toEqual([
+      ["PR 8962", `${APP}/pull/8962`, undefined],
+      ["#8962", `${APP}/pull/8962`, undefined],
+      ["PR 8962", `${APP}/pull/8962`, undefined],
+      ["PR 8962", "https://example.com", undefined],
+    ]);
+  });
 
   it("links known pull requests plainly and marks guesses as references", () => {
     expect(linked("**PR #8962** waits; #8221 follows.", from)).toEqual([
