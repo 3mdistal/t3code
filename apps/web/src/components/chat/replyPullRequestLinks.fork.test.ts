@@ -47,6 +47,12 @@ describe("findReplyPullRequestLinks", () => {
     expect(urls("#12", from)).toEqual([["#12", `${APP}/pull/12`, false]]);
   });
 
+  it("distinguishes a comma inside a number from punctuation after it", () => {
+    const from = sources({ known: [pr(APP, 10)] });
+    expect(urls("(PR 10,944)", from)).toEqual([]);
+    expect(urls("PR 10, then", from)).toEqual([["PR 10", `${APP}/pull/10`, false]]);
+  });
+
   it("requires a standalone PR and a whole positive number", () => {
     const from = sources({ known: [pr(APP, 12)] });
     expect(urls("APR 12, PR12, PR 012, PR 12abc, PR 12.3, PR 12/34, PR\n12", from)).toEqual([]);

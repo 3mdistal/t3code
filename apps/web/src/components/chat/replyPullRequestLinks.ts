@@ -41,7 +41,7 @@ export function knownPullRequest(url: string): KnownPullRequest | null {
 const PLACEHOLDER_REPOSITORY = "https://github.com/_/_";
 const REFERENCE_TEXT = /^(?:(.+))?#([1-9]\d*)$/u;
 const PR_NUMBER =
-  /(?<![\p{L}\p{N}_./\\@#-])PR[ \t]+([1-9]\d*)(?![\p{L}\p{N}_#/-]|\.[\p{L}\p{N}_])/gu;
+  /(?<![\p{L}\p{N}_./\\@#-])PR[ \t]+([1-9]\d*)(?![\p{L}\p{N}_#/-]|\.[\p{L}\p{N}_]|,\d)/gu;
 
 const trimSlash = (url: string) => url.replace(/\/+$/u, "");
 const repositoryKey = (url: string) => trimSlash(url).toLowerCase();
