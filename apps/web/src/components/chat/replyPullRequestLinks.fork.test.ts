@@ -47,10 +47,13 @@ describe("findReplyPullRequestLinks", () => {
     expect(urls("#12", from)).toEqual([["#12", `${APP}/pull/12`, false]]);
   });
 
-  it("distinguishes a comma inside a number from punctuation after it", () => {
-    const from = sources({ known: [pr(APP, 10)] });
-    expect(urls("(PR 10,944)", from)).toEqual([]);
+  it("never links the first digits of a grouped number", () => {
+    const from = sources({ known: [pr(APP, 10), pr(APP, 10944)] });
+    for (const separator of [",", " ", "\u00a0", "\u202f", "'", "’"]) {
+      expect(urls(`(PR 10${separator}944)`, from)).toEqual([]);
+    }
     expect(urls("PR 10, then", from)).toEqual([["PR 10", `${APP}/pull/10`, false]]);
+    expect(urls("PR 10's tests", from)).toEqual([["PR 10", `${APP}/pull/10`, false]]);
   });
 
   it("requires a standalone PR and a whole positive number", () => {
