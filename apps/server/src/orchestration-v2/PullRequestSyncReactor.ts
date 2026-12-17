@@ -651,7 +651,11 @@ export const make = Effect.gen(function* () {
           repository: link.repository,
           number: link.number,
           ...(url !== null && { url }),
-          snapshot: { ...fields, syncedAt: nowIso, afterEndedWatch },
+          snapshot: {
+            ...fields,
+            syncedAt: nowIso,
+            ...(afterEndedWatch !== undefined && { afterEndedWatch }),
+          },
           stack: nextStack,
         });
       }
@@ -668,7 +672,8 @@ export const make = Effect.gen(function* () {
       );
       // A stack retry reads past the cache, or it could get back the layer list it is retrying.
       const ended = entries.some(
-        ({ link }) => link.endedWatch && link.endedWatch.startedAt !== link.snapshot?.afterEndedWatch,
+        ({ link }) =>
+          link.endedWatch && link.endedWatch.startedAt !== link.snapshot?.afterEndedWatch,
       );
       const invalidated = refreshRequested || missingMergedAt || retryStacks.has(key) || ended;
       if (invalidated) yield* pullRequests.invalidate({ reference: ref });
