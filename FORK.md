@@ -45,6 +45,18 @@ headless, and agents may install and test freely on the Mac Mini.
 
 Each entry says what the patch is for, the files it touches, and the tests that prove it.
 
+### Remember linked commits when the user says land (`fork:`)
+
+The server saves the linked pull requests it knows about when the user sends a land or merge
+message. This records context only. A tool using it must verify the author, original thread,
+message, destination and live heads, and check for later instructions. Missing or inconsistent
+heads stay unknown. Older messages get no snapshot.
+
+The GitHub batch summary query and decoder carry the commit through PullRequestSyncReactor
+to the optional thread snapshot field. Orchestrator calls pullRequestsAtSend at dispatch.
+The optional message field survives subsequent syncs without a migration. See
+`apps/server/src/orchestration-v2/pullRequestsAtSend.fork.test.ts` and the GitHub summary tests.
+
 ### Pin automatic launches to Astra (`fork:`)
 
 The optional server environment variable `T3_ASTRA_INSTANCE` names **one concrete Codex instance ID**
