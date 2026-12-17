@@ -1,3 +1,4 @@
+import { capturePullRequests } from "./pullRequestsAtSend.ts"; // fork: see FORK.md.
 import { AstraPolicy, astraRefusal } from "../provider/AstraPolicy.ts"; // fork: see FORK.md.
 import type {
   OrchestrationV2ThreadLinkMetadata,
@@ -7472,6 +7473,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         readonly ordinal?: number;
       }) {
         const message: OrchestrationV2ConversationMessage = {
+          // fork: never rebind a queued message to later heads. See FORK.md.
+          ...(input.command.type === "message.dispatch"
+            ? capturePullRequests(input.projection.thread, input)
+            : {}),
           createdBy: input.createdBy,
           creationSource: input.creationSource,
           ...(input.delegatedCompletion === undefined
@@ -9715,6 +9720,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         completedAt: null,
       };
       const message: OrchestrationV2ConversationMessage = {
+        ...capturePullRequests(projection.thread, command), // fork: see FORK.md.
         createdBy: command.createdBy,
         creationSource: command.creationSource,
         ...(command.scheduledTaskId === undefined
@@ -10183,6 +10189,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         completedAt: null,
       };
       const message: OrchestrationV2ConversationMessage = {
+        ...capturePullRequests(projection.thread, command), // fork: see FORK.md.
         createdBy: command.createdBy,
         creationSource: command.creationSource,
         ...(command.scheduledTaskId === undefined
@@ -11034,6 +11041,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       completedAt: null,
     };
     const message: OrchestrationV2ConversationMessage = {
+      ...capturePullRequests(projection.thread, command), // fork: see FORK.md.
       createdBy: command.createdBy,
       creationSource: command.creationSource,
       ...(command.scheduledTaskId === undefined

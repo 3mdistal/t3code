@@ -1654,6 +1654,20 @@ export const OrchestrationV2IdleCompaction = Schema.Literals(["beforeCacheExpire
 export type OrchestrationV2IdleCompaction = typeof OrchestrationV2IdleCompaction.Type;
 
 export const OrchestrationV2ConversationMessage = Schema.Struct({
+  // fork: server-observed links at dispatch, never an approval. See FORK.md.
+  pullRequestsAtSend: Schema.optional(
+    Schema.Struct({
+      threadId: ThreadId,
+      messageId: MessageId,
+      links: Schema.Array(
+        Schema.Struct({
+          ...ThreadPullRequestKey.fields,
+          base: Schema.NullOr(Schema.String),
+          head: Schema.NullOr(Schema.String),
+        }),
+      ),
+    }),
+  ),
   notification: Schema.optional(OrchestrationV2Notification),
   ...OrchestrationV2CreationFields,
   scheduledTaskId: Schema.optional(ScheduledTaskId),
