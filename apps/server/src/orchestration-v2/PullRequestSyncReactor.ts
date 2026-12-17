@@ -361,6 +361,7 @@ function hostUrlFor(link: ThreadPullRequestLink, summary: PullRequestSummary): s
 
 function snapshotFieldsOf(summary: PullRequestSummary): SnapshotFields {
   return {
+    ...(summary.headSha === undefined ? {} : { headSha: summary.headSha }), // fork: see FORK.md.
     state: summary.state,
     title: summary.title,
     headBranch: summary.headBranch,
@@ -413,6 +414,7 @@ function snapshotFieldsEqual(left: SnapshotFields, right: SnapshotFields): boole
     left.state === right.state &&
     left.title === right.title &&
     left.headBranch === right.headBranch &&
+    left.headSha === right.headSha && // fork: see FORK.md.
     left.baseBranch === right.baseBranch &&
     left.isDraft === right.isDraft &&
     left.updatedAt === right.updatedAt &&

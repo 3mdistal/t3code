@@ -1033,6 +1033,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
         },
         baseRefName: "main",
         headRefName: `feat/${number}`,
+        headRefOid: "a".repeat(40), // fork: summary field, see FORK.md.
         state: "OPEN",
         isDraft: false,
         mergeable: "MERGEABLE",
@@ -1218,6 +1219,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
                       author: null,
                       baseRefName: "main",
                       headRefName: "feat/eight",
+                      headRefOid: "b".repeat(40), // fork: summary field, see FORK.md.
                       state: "OPEN",
                       isDraft: false,
                       mergeable: "MERGEABLE",

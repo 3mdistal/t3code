@@ -39,6 +39,7 @@ export const ThreadPullRequestLinkSource = Schema.Literals([
 export type ThreadPullRequestLinkSource = typeof ThreadPullRequestLinkSource.Type;
 
 export const ThreadPullRequestSnapshot = Schema.Struct({
+  headSha: Schema.optional(TrimmedNonEmptyString), // fork: message snapshots, see FORK.md.
   state: PullRequestState,
   title: TrimmedNonEmptyString,
   headBranch: GitRefName,
