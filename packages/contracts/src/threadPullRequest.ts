@@ -40,6 +40,7 @@ export type ThreadPullRequestLinkSource = typeof ThreadPullRequestLinkSource.Typ
 
 export const ThreadPullRequestSnapshot = Schema.Struct({
   headSha: Schema.optional(TrimmedNonEmptyString), // fork: message snapshots, see FORK.md.
+  afterEndedWatch: Schema.optional(IsoDateTime), // fork: fresh read after this watch ended.
   state: PullRequestState,
   title: TrimmedNonEmptyString,
   headBranch: GitRefName,

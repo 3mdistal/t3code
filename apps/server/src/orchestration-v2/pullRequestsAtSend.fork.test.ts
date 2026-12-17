@@ -49,6 +49,32 @@ it("keeps original identities, excludes merged links and preserves uncertainty",
   });
 });
 
+it("only a fresh sync after the same watch ended clears a conflict", () => {
+  const endedWatch = {
+    startedAt: at,
+    headSha: "old",
+    failedChecks: [],
+    passed: false,
+    remarksThrough: at,
+    remarkIds: [],
+    conflicting: false,
+    wakes: 0,
+  };
+  const current = link(1, "new");
+  const head = (afterEndedWatch?: string) => {
+    const pr = decodeLink({
+      ...current,
+      endedWatch,
+      snapshot: { ...current.snapshot, afterEndedWatch },
+    });
+    return capturePullRequests({ id, pullRequests: [pr] }, message, at, []).pullRequestsAtSend
+      ?.links[0]?.head;
+  };
+  assert.isNull(head());
+  assert.isNull(head("2026-12-17T16:17:39.000Z"));
+  assert.equal(head(at), "new");
+});
+
 it("omits unrelated, forwarded and automated messages", () => {
   const thread = { id, pullRequests: [link(1, "head")] };
   assert.deepEqual(capturePullRequests(thread, { ...message, text: "hello" }, at, []), {});
