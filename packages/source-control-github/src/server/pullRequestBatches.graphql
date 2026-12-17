@@ -16,6 +16,8 @@ fragment PullRequestSummaryFields on PullRequest {
   mergedAt
   closedAt
   headRefName
+  # fork: preserve the head shown at dispatch, see FORK.md.
+  headRefOid
   baseRefName
   author {
     login

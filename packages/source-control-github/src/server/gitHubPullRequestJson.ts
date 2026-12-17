@@ -1019,6 +1019,7 @@ export function pullRequestLookup(changeRequest: {
 }
 
 export interface GitHubPullRequestSummary {
+  readonly headSha: string; // fork: message snapshots, see FORK.md.
   readonly number: number;
   readonly title: string;
   readonly url: string;
@@ -1044,6 +1045,7 @@ export function toPullRequestSummary(
   pr: PullRequestSummaryFields & Parameters<typeof toStackMembership>[0],
 ): GitHubPullRequestSummary {
   return {
+    headSha: pr.headRefOid, // fork: message snapshots, see FORK.md.
     number: pr.number,
     title: pr.title,
     url: pr.url,
