@@ -7474,7 +7474,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }) {
         const message: OrchestrationV2ConversationMessage = {
           // fork: never rebind a queued message to later heads. See FORK.md.
-          ...capturePullRequests(input.projection.thread, input, DateTime.formatIso(now), input.projection.messages),
+          ...capturePullRequests(
+            input.projection.thread,
+            input,
+            DateTime.formatIso(now),
+            input.projection.messages,
+          ),
           createdBy: input.createdBy,
           creationSource: input.creationSource,
           ...(input.delegatedCompletion === undefined
@@ -9718,7 +9723,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         completedAt: null,
       };
       const message: OrchestrationV2ConversationMessage = {
-        ...capturePullRequests(projection.thread, command, DateTime.formatIso(now), projection.messages), // fork: see FORK.md.
+        ...capturePullRequests(
+          projection.thread,
+          command,
+          DateTime.formatIso(now),
+          projection.messages,
+        ), // fork: see FORK.md.
         createdBy: command.createdBy,
         creationSource: command.creationSource,
         ...(command.scheduledTaskId === undefined
@@ -10187,7 +10197,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         completedAt: null,
       };
       const message: OrchestrationV2ConversationMessage = {
-        ...capturePullRequests(projection.thread, command, DateTime.formatIso(now), projection.messages), // fork: see FORK.md.
+        ...capturePullRequests(
+          projection.thread,
+          command,
+          DateTime.formatIso(now),
+          projection.messages,
+        ), // fork: see FORK.md.
         createdBy: command.createdBy,
         creationSource: command.creationSource,
         ...(command.scheduledTaskId === undefined
@@ -11039,7 +11054,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       completedAt: null,
     };
     const message: OrchestrationV2ConversationMessage = {
-      ...capturePullRequests(projection.thread, command, DateTime.formatIso(now), projection.messages), // fork: see FORK.md.
+      ...capturePullRequests(
+        projection.thread,
+        command,
+        DateTime.formatIso(now),
+        projection.messages,
+      ), // fork: see FORK.md.
       createdBy: command.createdBy,
       creationSource: command.creationSource,
       ...(command.scheduledTaskId === undefined

@@ -56,7 +56,8 @@ it("omits unrelated, forwarded and automated messages", () => {
   assert.deepEqual(capturePullRequests(thread, { ...message, creationSource: "mcp" }, at, []), {});
   assert.deepEqual(capturePullRequests(thread, { ...message, createdBy: "agent" }, at, []), {});
   assert.isDefined(
-    capturePullRequests(thread, { ...message, creationSource: "mobile" }, at, []).pullRequestsAtSend,
+    capturePullRequests(thread, { ...message, creationSource: "mobile" }, at, [])
+      .pullRequestsAtSend,
   );
 });
 
@@ -65,7 +66,10 @@ it("never recaptures an earlier message against a newer head", () => {
   const thread = { id, pullRequests: [link(1, "new")] };
   const prior = { id: messageId, text: message.text, ...first };
   assert.deepEqual(capturePullRequests(thread, message, "later", [prior]), first);
-  assert.deepEqual(capturePullRequests(thread, message, "later", [{ id: messageId, text: message.text }]), {});
+  assert.deepEqual(
+    capturePullRequests(thread, message, "later", [{ id: messageId, text: message.text }]),
+    {},
+  );
   assert.deepEqual(capturePullRequests(thread, { ...message, text: "land it" }, at, [prior]), {});
   const hidden = { ...link(2, "hidden"), source: "stack-dismissed" as const };
   assert.deepEqual(capturePullRequests({ id, pullRequests: [hidden] }, message, at, []), {});
