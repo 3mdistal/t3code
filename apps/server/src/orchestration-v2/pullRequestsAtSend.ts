@@ -3,6 +3,7 @@ import type {
   OrchestrationV2AppThread,
   OrchestrationV2ConversationMessage,
 } from "@t3tools/contracts";
+import { visibleThreadPullRequests } from "../sourceControl/threadPullRequests.ts";
 
 type Message = OrchestrationV2ConversationMessage;
 
@@ -20,6 +21,8 @@ export function capturePullRequests(
   > & {
     readonly messageId: Message["id"];
   },
+  at: string,
+  history: ReadonlyArray<Pick<Message, "id" | "text" | "pullRequestsAtSend">>,
 ): Pick<Message, "pullRequestsAtSend"> {
   if (
     message.createdBy !== "user" ||
@@ -32,10 +35,17 @@ export function capturePullRequests(
   )
     return {};
 
-  const links = (thread.pullRequests ?? [])
+  const prior = history.find((item) => item.id === message.messageId);
+  if (prior) {
+    return prior.text === message.text && prior.pullRequestsAtSend
+      ? { pullRequestsAtSend: prior.pullRequestsAtSend }
+      : {};
+  }
+  const links = visibleThreadPullRequests(thread.pullRequests ?? [])
     .filter(({ snapshot }) => snapshot === null || snapshot.state === "open")
-    .map(({ host, repository, number, snapshot, watch }) => {
+    .map(({ host, repository, number, snapshot, watch, endedWatch }) => {
       const head = snapshot?.headSha ?? null;
+      const observed = (watch ?? endedWatch)?.headSha;
       // A partial read or disagreement is evidence of uncertainty. Keep the
       // link so a consumer cannot accidentally interpret a subset as "all".
       return {
@@ -43,10 +53,10 @@ export function capturePullRequests(
         repository,
         number,
         base: snapshot?.baseBranch ?? null,
-        head: watch?.headSha && watch.headSha !== head ? null : head,
+        head: observed && observed !== head ? null : head,
       };
     });
   return links.length === 0
     ? {}
-    : { pullRequestsAtSend: { threadId: thread.id, messageId: message.messageId, links } };
+    : { pullRequestsAtSend: { threadId: thread.id, messageId: message.messageId, at, links } };
 }

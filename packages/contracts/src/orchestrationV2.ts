@@ -1720,6 +1720,7 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
     Schema.Struct({
       threadId: ThreadId,
       messageId: MessageId,
+      at: Schema.String,
       links: Schema.Array(
         Schema.Struct({
           ...ThreadPullRequestKey.fields,
