@@ -45,7 +45,8 @@ export function capturePullRequests(
     .filter(({ snapshot }) => snapshot === null || snapshot.state === "open")
     .map(({ host, repository, number, snapshot, watch, endedWatch }) => {
       const head = snapshot?.headSha ?? null;
-      const observed = (watch ?? endedWatch)?.headSha;
+      const unresolved = endedWatch?.startedAt !== snapshot?.afterEndedWatch;
+      const observed = (watch ?? (unresolved ? endedWatch : undefined))?.headSha;
       // A partial read or disagreement is evidence of uncertainty. Keep the
       // link so a consumer cannot accidentally interpret a subset as "all".
       return {

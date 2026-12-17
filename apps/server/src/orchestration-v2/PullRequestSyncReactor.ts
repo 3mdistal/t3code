@@ -600,11 +600,15 @@ export const make = Effect.gen(function* () {
     ) {
       const { thread, link } = entry;
       const fields = withKnownMergeability(link.snapshot, hostFields, summary.provider);
+      // fork: syncGroup invalidates cached reads after a watch ends. Tie the fresh
+      // observation to that watch so an in-flight sync cannot clear a newer conflict.
+      const afterEndedWatch = link.endedWatch?.startedAt;
       const nextStack = fetchedStack === null ? link.stack : fetchedStack.stack;
       const url = hostUrlFor(link, summary);
       const changed =
         url !== null ||
         link.snapshot === null ||
+        link.snapshot.afterEndedWatch !== afterEndedWatch ||
         !snapshotFieldsEqual(link.snapshot, fields) ||
         !stacksEqual(link.stack, nextStack);
       // Persist siblings before terminal snapshots trigger settlement; settled threads get snapshots without new links.
@@ -647,7 +651,7 @@ export const make = Effect.gen(function* () {
           repository: link.repository,
           number: link.number,
           ...(url !== null && { url }),
-          snapshot: { ...fields, syncedAt: nowIso },
+          snapshot: { ...fields, syncedAt: nowIso, afterEndedWatch },
           stack: nextStack,
         });
       }
@@ -663,7 +667,10 @@ export const make = Effect.gen(function* () {
         (entry) => entry.link.snapshot?.state === "merged" && entry.link.snapshot.mergedAt == null,
       );
       // A stack retry reads past the cache, or it could get back the layer list it is retrying.
-      const invalidated = refreshRequested || missingMergedAt || retryStacks.has(key);
+      const ended = entries.some(
+        ({ link }) => link.endedWatch && link.endedWatch.startedAt !== link.snapshot?.afterEndedWatch,
+      );
+      const invalidated = refreshRequested || missingMergedAt || retryStacks.has(key) || ended;
       if (invalidated) yield* pullRequests.invalidate({ reference: ref });
       const summary = yield* pullRequests.summary(ref, { recoverTransientFailure: false }).pipe(
         Effect.tapError((error) =>
