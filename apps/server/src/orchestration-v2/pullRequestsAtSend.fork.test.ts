@@ -36,11 +36,12 @@ const link = (number: number, headSha?: string, state = "open") =>
 
 it("keeps original identities, excludes merged links and preserves uncertainty", () => {
   const pullRequests = [link(1, "old", "merged"), link(2, "original"), link(3)];
-  const result = capturePullRequests({ id, pullRequests }, message).pullRequestsAtSend;
+  const result = capturePullRequests({ id, pullRequests }, message, at, []).pullRequestsAtSend;
   pullRequests[1] = link(2, "changed");
   assert.deepEqual(result, {
     threadId: id,
     messageId,
+    at,
     links: [
       { host: "github.com", repository: "owner/repo", number: 2, base: "main", head: "original" },
       { host: "github.com", repository: "owner/repo", number: 3, base: "main", head: null },
@@ -50,11 +51,22 @@ it("keeps original identities, excludes merged links and preserves uncertainty",
 
 it("omits unrelated, forwarded and automated messages", () => {
   const thread = { id, pullRequests: [link(1, "head")] };
-  assert.deepEqual(capturePullRequests(thread, { ...message, text: "hello" }), {});
-  assert.deepEqual(capturePullRequests(thread, { ...message, senderThreadId: id }), {});
-  assert.deepEqual(capturePullRequests(thread, { ...message, creationSource: "mcp" }), {});
-  assert.deepEqual(capturePullRequests(thread, { ...message, createdBy: "agent" }), {});
+  assert.deepEqual(capturePullRequests(thread, { ...message, text: "hello" }, at, []), {});
+  assert.deepEqual(capturePullRequests(thread, { ...message, senderThreadId: id }, at, []), {});
+  assert.deepEqual(capturePullRequests(thread, { ...message, creationSource: "mcp" }, at, []), {});
+  assert.deepEqual(capturePullRequests(thread, { ...message, createdBy: "agent" }, at, []), {});
   assert.isDefined(
-    capturePullRequests(thread, { ...message, creationSource: "mobile" }).pullRequestsAtSend,
+    capturePullRequests(thread, { ...message, creationSource: "mobile" }, at, []).pullRequestsAtSend,
   );
+});
+
+it("never recaptures an earlier message against a newer head", () => {
+  const first = capturePullRequests({ id, pullRequests: [link(1, "old")] }, message, at, []);
+  const thread = { id, pullRequests: [link(1, "new")] };
+  const prior = { id: messageId, text: message.text, ...first };
+  assert.deepEqual(capturePullRequests(thread, message, "later", [prior]), first);
+  assert.deepEqual(capturePullRequests(thread, message, "later", [{ id: messageId, text: message.text }]), {});
+  assert.deepEqual(capturePullRequests(thread, { ...message, text: "land it" }, at, [prior]), {});
+  const hidden = { ...link(2, "hidden"), source: "stack-dismissed" as const };
+  assert.deepEqual(capturePullRequests({ id, pullRequests: [hidden] }, message, at, []), {});
 });

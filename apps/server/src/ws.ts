@@ -2716,6 +2716,18 @@ export const layerWsRpc = (
               ? { "orchestration_v2.source_thread_id": command.sourceThreadId }
               : {}),
           }).pipe(
+            // fork: only the server's PR sync reactor supplies observations. See FORK.md.
+            Effect.andThen(
+              command.type === "thread.pull-request-link.sync"
+                ? Effect.fail(
+                    new OrchestrationV2DispatchCommandError({
+                      commandId: command.commandId,
+                      commandType: command.type,
+                      message: "Pull request synchronization is server-only.",
+                    }),
+                  )
+                : Effect.void,
+            ),
             Effect.andThen(
               startup
                 .enqueueCommand(
