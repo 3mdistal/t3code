@@ -388,6 +388,55 @@ export const writtenDuringPause = (
   pause: ResourceLimitsPause,
 ) => startsForAlice(message) && writtenAt >= pause.at;
 
+/**
+ * Whether a run counts as Alice's: she typed its message (`startsForAlice`), or she started it herself with Resume or
+ * Send now (`resumedAt`, from `LimitsSnapshot.resumed`), which counts from then like a message she typed then. While
+ * paused, only what she did since the pause began counts, so a Stop now asked for after her Resume still stops it.
+ */
+export function hersToRun(
+  message: (Provenance & Pick<OrchestrationV2ConversationMessage, "createdAt">) | undefined,
+  resumedAt: number | undefined,
+  pause: ResourceLimitsPause | null,
+): boolean {
+  if (pause === null) return startsForAlice(message) || resumedAt !== undefined;
+  return (
+    (message !== undefined &&
+      writtenDuringPause(message, DateTime.toEpochMillis(message.createdAt), pause)) ||
+    (resumedAt !== undefined && resumedAt >= pause.at)
+  );
+}
+
+/** A queued run Alice started by hand with Resume or Send now: its thread, and when T3 accepted her command. */
+export interface ResumedRun {
+  readonly threadId: ThreadId;
+  readonly at: number;
+}
+
+/** The runs started by hand, with these added at `at`. The governor forgets each once its run has ended. */
+export function withResumes(
+  resumed: ReadonlyMap<RunId, ResumedRun>,
+  runs: ReadonlyArray<{ readonly runId: RunId; readonly threadId: ThreadId }>,
+  at: number,
+): ReadonlyMap<RunId, ResumedRun> {
+  const next = new Map(resumed);
+  for (const { runId, threadId } of runs) next.set(runId, { threadId, at });
+  return next;
+}
+
+/** `state.json`'s `resumed`, as `{ [runId]: { threadId, at } }`, skipping malformed entries. */
+export function savedResumes(saved: unknown): ReadonlyMap<RunId, ResumedRun> {
+  const entries = (saved as { readonly resumed?: unknown } | null)?.resumed;
+  if (typeof entries !== "object" || entries === null) return new Map();
+  return new Map(
+    Object.entries(entries).flatMap(([runId, entry]) => {
+      const { threadId, at } = (entry ?? {}) as Record<string, unknown>;
+      return typeof threadId === "string" && typeof at === "number"
+        ? [[runId as RunId, { threadId: threadId as ThreadId, at }] as const]
+        : [];
+    }),
+  );
+}
+
 /** Whether a message contains the phrase as whole words, ignoring case, punctuation and spacing. */
 export function hasPhrase(text: string, phrase = LAUNCH_ANYWAY_PHRASE): boolean {
   const words = phrase

@@ -9,6 +9,7 @@ import type {
   ResourceLimitsPause,
   ResourceLimitsState,
   ResourceLimitsStatus,
+  RunId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -35,6 +36,8 @@ import {
   type PauseOrder,
   pausedReason,
   type Provenance,
+  type ResumedRun,
+  savedResumes,
   startsForAlice,
   TIMING,
   waitingReason,
@@ -197,6 +200,12 @@ export interface LimitsSnapshot {
   readonly moved: ReadonlyMap<ThreadId, MovedThread>;
   /** Threads whose runs start over the limits unless memory is critical (`standingThreads`), as of the last pass. */
   readonly standing: ReadonlySet<string>;
+  /**
+   * The queued runs Alice started by hand with Resume or Send now, with when, so they count as hers (`hersToRun`).
+   * A Resume writes no message to show it, and a message can't exist without a run of its own. Saved in `state.json`
+   * while each run is queued or active, since a restart can hold or resend it again.
+   */
+  readonly resumed: ReadonlyMap<RunId, ResumedRun>;
 }
 
 export type Admission =
@@ -231,6 +240,7 @@ const UNLIMITED: LimitsSnapshot = {
   waiting: [],
   moved: new Map(),
   standing: new Set(),
+  resumed: new Map(),
 };
 
 // A reference, like the pool catalog: harnesses without the limits admit everything.
@@ -290,14 +300,18 @@ const make = Effect.fn("makeResourceLimits")(function* () {
   const pauseFile = path.join(config.stateDir, "resource-limits", "pause.json");
   const readPause = readJson(pauseFile).pipe(Effect.map(manualPause));
   const movedFile = path.join(config.stateDir, "resource-limits", "moved.json");
-  // Read before the first dispatch, so a restart while paused doesn't start anything, and a moved thread's
-  // messages still wait to be forwarded.
+  // Read before the first dispatch, so a restart while paused doesn't start anything, a moved thread's messages
+  // still wait to be forwarded, and what Alice resumed is still hers.
   const moved = movedThreads(yield* readJson(movedFile));
+  const resumed = savedResumes(
+    yield* readJson(path.join(config.stateDir, "resource-limits", "state.json")),
+  );
   const snapshot = yield* Ref.make<LimitsSnapshot>({
     ...UNLIMITED,
     limits: effectiveLimits({}, platform, yield* TotalMemoryBytes),
     pause: yield* readPause,
     moved,
+    resumed,
   });
   const overflow = yield* Ref.make<OverflowMover | null>(null);
 

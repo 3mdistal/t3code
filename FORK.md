@@ -1016,6 +1016,8 @@ Users read about it in the Memory and CPU limits section of `docs/user/remote-ac
   - `LoadBalancingSettings.tsx` shows each machine's limits under its row, and hands a lone machine to
     `MachineLimitsSection`. `settingsSearch.ts` adds search terms.
   - `packages/client-runtime/src/load-balancing.ts`: Auto balance skips a machine over its limits.
+    `state/threadExecution.ts`: `deriveResumableRunId` leaves the turn alone while the limits hold its queue, so
+    Resume starts that queue. `Orchestrator.ts` records a Resume or Send now with `startedByHand`.
   - `ProviderAdapter.ts` and `ClaudeAdapterV2.ts`: the optional `stopBackgroundTasks`, for Stop now.
   - `subagentProjection.ts`: `delegatedTaskProgress` counts a child held with a resume note as still working.
   - `orchestratorMcp.ts` in contracts adds `OrchestratorMcpHeldRun` and the optional `held` fields.
@@ -1062,6 +1064,26 @@ Users read about it in the Memory and CPU limits section of `docs/user/remote-ac
     thread, with its older queue waiting again afterwards, or, when a turn is still running, behind what's already
     queued there, which then goes first. A thread she hasn't typed in keeps waiting. Resume and Send now still start
     a thread by hand, and agents have no tool for those.
+  - Resume and Send now count as hers, like a message she types then (`hersToRun`). On Dec 14 a Mac thread's Resume
+    made an empty "Resumed thread" turn instead of starting the work Stop now held, and Stop now, renewed every 15 to
+    27 s by a leftover job, interrupted each one. So the composer's Resume, on web and both mobile apps, starts the
+    held queue when a held run carries the limits' notice (`limitsHoldNoticeId`, read by `deriveResumableRunId`),
+    rather than continuing the interrupted turn. The notice has to be newer than that turn's Stop: one left from an
+    earlier hold, after which she stopped the turn herself, means only her Stop holds the queue now. A queue only Stop
+    holds, or a usage-limited run, still continues first.
+  - The queued runs a Resume releases are remembered with the time T3 accepted it, from its receipt, in
+    `LimitsSnapshot.resumed` (`startedByHand`), since a Resume writes no message and a message can't exist without its
+    own run. A replayed Resume records again. Stop now's sweep spares a running run she resumed since its `at`, looked
+    up by the run itself, not by her latest message, which can be a newer one she sent before. A Stop now asked for
+    after her Resume was accepted still stops it, even while the Resume is still committing; one in the same
+    millisecond doesn't, as for a message she types then. Admission lets the rest of that queue start on its own only
+    while the machine is under its limits (`liveState` is ok), paused or not; with no room it waits like other held
+    work. The governor's releases use the same command under `limits:` IDs and don't count.
+  - The record is saved in `state.json` (`resumed`) within a second, and `ResourceLimits` reads it back when it's
+    built, since a run she resumed can still be queued, or resent because its provider never took it, after a restart,
+    and admission and the sweep look it up again. Each pass forgets a run once it has ended, or its thread can't be
+    read. A restart continuation is a new run, so it isn't covered, and a queue recovery holds again needs Resume
+    again, as upstream's does.
   - Resuming goes through the normal line: one thread at a time, board rank first, under the memory limits.
   - Set it from any thread by typing `pause all`, `stop all` or `resume all` as the whole message. Only a message
     Alice types herself counts. The model never sees it, and it asks for no thread title: `pauseOrderMessage` sets the switch, and `dispatchMessage`
@@ -1089,8 +1111,8 @@ Users read about it in the Memory and CPU limits section of `docs/user/remote-ac
   - A subagent launch the hook refused can reach the inbox after its turn ended, so the inbox is matched against
     idle sessions as well as running ones.
 - teenylilconfig's memory gate and task wake share the governor's files under `<stateDir>/resource-limits/`:
-  - `state.json`: state, readings, waiting threads, recent release times, and each running session's thread and
-    "launch anyway". It's rewritten every pass, so a stale file means T3 isn't guarding.
+  - `state.json`: state, readings, waiting threads, recent release times, the runs Alice resumed, and each running
+    session's thread and "launch anyway". It's rewritten every pass, so a stale file means T3 isn't guarding.
   - `off.json`: `memgate off` writes `{ at, until }` in epoch ms. It switches the limits off for at most a day.
   - `pause.json`: `{ version: 1, mode, at }`, where `mode` is `finish` or `stop`. T3, `memgate pause|stop|resume` and
     task wake's board switch all write it, and removing it resumes. A malformed file counts as no pause. While it's
@@ -1165,7 +1187,8 @@ Users read about it in the Memory and CPU limits section of `docs/user/remote-ac
   `apps/server/src/orchestration-v2/LimitsSweepKeepsOpens.fork.test.ts`, `packages/shared/src/serverSettings.fork.test.ts`,
   `packages/client-runtime/src/load-balancing.fork.test.ts`,
   `packages/provider-core/src/server/subagentProjection.fork.test.ts`, `apps/server/src/mcp/heldRuns.fork.test.ts`,
-  `apps/server/src/mcp/typedInApps.fork.test.ts`, and `MachineLimits.logic.fork.test.ts`. `Governor.fork.test.ts` runs the real orchestrator with fake readings and a test clock.
+  `apps/server/src/mcp/typedInApps.fork.test.ts`, `packages/client-runtime/src/state/threadExecution.fork.test.ts`,
+  and `MachineLimits.logic.fork.test.ts`. `Governor.fork.test.ts` runs the real orchestrator with fake readings and a test clock.
   Its R7 tests and O20 cover standing threads. Its D tests cover `passes.json`: a pass's decision fields and a run of repeats as one entry (D1), the phase and
   thread a stuck await shows (D2), the 1,024-entry bound and a last server's `unfinished` pass (D3), and a failed
   `queue.resume` keeping its thread in line and off the linked machine, tried once a pass (D4), and failed starts
