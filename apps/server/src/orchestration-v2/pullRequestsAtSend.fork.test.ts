@@ -12,8 +12,9 @@ const message = {
   messageId,
 } as const;
 const at = "2026-12-17T16:17:40.000Z";
+const decodeLink = Schema.decodeUnknownSync(ThreadPullRequestLink);
 const link = (number: number, headSha?: string, state = "open") =>
-  Schema.decodeUnknownSync(ThreadPullRequestLink)({
+  decodeLink({
     number,
     host: "github.com",
     repository: "owner/repo",
@@ -53,5 +54,7 @@ it("omits unrelated, forwarded and automated messages", () => {
   assert.deepEqual(capturePullRequests(thread, { ...message, senderThreadId: id }), {});
   assert.deepEqual(capturePullRequests(thread, { ...message, creationSource: "mcp" }), {});
   assert.deepEqual(capturePullRequests(thread, { ...message, createdBy: "agent" }), {});
-  assert.isDefined(capturePullRequests(thread, { ...message, creationSource: "mobile" }).pullRequestsAtSend);
+  assert.isDefined(
+    capturePullRequests(thread, { ...message, creationSource: "mobile" }).pullRequestsAtSend,
+  );
 });

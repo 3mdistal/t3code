@@ -8,7 +8,16 @@ type Message = OrchestrationV2ConversationMessage;
 
 export function capturePullRequests(
   thread: Pick<OrchestrationV2AppThread, "id" | "pullRequests">,
-  message: Pick<Message, "createdBy" | "creationSource" | "text" | "context" | "scheduledTaskId" | "senderThreadId" | "linkedSender"> & {
+  message: Pick<
+    Message,
+    | "createdBy"
+    | "creationSource"
+    | "text"
+    | "context"
+    | "scheduledTaskId"
+    | "senderThreadId"
+    | "linkedSender"
+  > & {
     readonly messageId: Message["id"];
   },
 ): Pick<Message, "pullRequestsAtSend"> {
@@ -20,7 +29,8 @@ export function capturePullRequests(
     message.senderThreadId !== undefined ||
     message.linkedSender !== undefined ||
     !/\b(?:land|merge)\b/i.test(message.text)
-  ) return {};
+  )
+    return {};
 
   const links = (thread.pullRequests ?? [])
     .filter(({ snapshot }) => snapshot === null || snapshot.state === "open")
