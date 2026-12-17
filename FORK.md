@@ -1067,7 +1067,8 @@ Users read about it in the Memory and CPU limits section of `docs/user/remote-ac
     Alice types herself counts. The model never sees it, and it asks for no thread title: `pauseOrderMessage` sets the switch, and `dispatchMessage`
     queues the run with its notice, then cancels it at once, so the notice stays in the transcript and the message
     leaves it, as a cancelled queued message does. The words stop, on their own, would be too easy to mean for one
-    thread, so the kill switch is `stop all`.
+    thread, so the kill switch is `stop all`. An order reaches only the machine that runs the thread, which needn't
+    be the one Alice is sitting at, so its notice names that machine, with the name the other limits notices use.
   - Other processes set it by writing `pause.json`, so a change is read every second (`followPause`). Stop now keeps
     interrupting for its first 30 seconds, to catch any turn that was just starting; a turn running after that got
     there through Alice. Asking for Stop now again renews its time, so it sweeps again and also stops what she started

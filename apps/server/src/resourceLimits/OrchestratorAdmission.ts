@@ -65,7 +65,13 @@ export const makeLimitsAdmission = Effect.gen(function* () {
     if (order === null) return undefined;
     const { supported, saved, wasPaused } = yield* resourceLimits.setPause(order);
     if (!supported) return undefined;
-    return pauseOrderNotice(order, { saved, wasPaused, at: yield* Clock.currentTimeMillis });
+    const { machine } = yield* resourceLimits.read;
+    return pauseOrderNotice(order, {
+      saved,
+      wasPaused,
+      at: yield* Clock.currentTimeMillis,
+      machine,
+    });
   });
 
   const noticeEvent = (

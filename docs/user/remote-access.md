@@ -76,7 +76,8 @@ own sign-in sends, never for an agent's thread or another machine.
 
 To hold every agent on a machine yourself, send one of these as the whole message, in
 any thread on that machine. T3 acts on it without starting a turn, and leaves a notice
-in the thread.
+in the thread that names the machine it reached. A thread you open from another device
+still runs on its own machine, so the order goes there.
 
 - `pause all`: running turns finish, then nothing else starts.
 - `stop all`: every running turn is interrupted at once and background commands end, so
