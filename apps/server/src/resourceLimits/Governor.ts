@@ -387,6 +387,20 @@ export const make = Effect.fn("makeResourceLimitsGovernor")(function* () {
       { concurrency: 8 },
     );
 
+  /**
+   * Stops a thread with Stop now's reason, which names a streak of Stop nows from outside T3 the first time it's
+   * shown there. A stop that isn't written, such as one for a turn that has already ended, doesn't spend it.
+   */
+  const stopWithReason = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    stop: (reason: string) => Effect.Effect<boolean>,
+  ) {
+    const line = yield* limits.outsideStopNotice(threadId);
+    const stopped = yield* stop(line === undefined ? STOPPED_REASON : `${STOPPED_REASON} ${line}`);
+    if (stopped && line !== undefined) yield* limits.outsideStopShown(threadId);
+    return stopped;
+  });
+
   /** Stop now: interrupts these turns and queues the note each resumes with. */
   const stopRunningTurns = Effect.fn("ResourceLimitsGovernor.stopRunningTurns")(function* (
     turns: ReadonlyArray<RunningTurn>,
@@ -396,13 +410,15 @@ export const make = Effect.fn("makeResourceLimitsGovernor")(function* () {
       turns,
       Effect.fnUntraced(function* ({ threadId, runId }) {
         yield* endBackgroundTasks(threadId);
-        const interrupted = yield* dispatch({
-          type: "run.interrupt",
-          commandId: CommandId.make(`limits:stop:${runId}`),
-          threadId,
-          runId,
-          reason: STOPPED_REASON,
-        });
+        const interrupted = yield* stopWithReason(threadId, (reason) =>
+          dispatch({
+            type: "run.interrupt",
+            commandId: CommandId.make(`limits:stop:${runId}`),
+            threadId,
+            runId,
+            reason,
+          }),
+        );
         if (!interrupted) return;
         yield* Effect.logWarning("resource-limits.stopped", { threadId, runId });
         yield* queueNote(threadId, `limits:stopped:${runId}`, stoppedNote(now));
@@ -463,13 +479,15 @@ export const make = Effect.fn("makeResourceLimitsGovernor")(function* () {
       found,
       Effect.fnUntraced(function* (shell) {
         yield* endBackgroundTasks(shell.id);
-        const stopped = yield* dispatch({
-          type: "thread.stop",
-          commandId: CommandId.make(`limits:stop-work:${shell.id}:${pause.at}`),
-          threadId: shell.id,
-          reason: STOPPED_REASON,
-          stopDelegatedTasks: false,
-        });
+        const stopped = yield* stopWithReason(shell.id, (reason) =>
+          dispatch({
+            type: "thread.stop",
+            commandId: CommandId.make(`limits:stop-work:${shell.id}:${pause.at}`),
+            threadId: shell.id,
+            reason,
+            stopDelegatedTasks: false,
+          }),
+        );
         if (!stopped) return;
         yield* Effect.logWarning("resource-limits.stopped-background-work", {
           threadId: shell.id,
