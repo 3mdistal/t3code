@@ -7472,11 +7472,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         readonly modelSwitch?: OrchestrationV2ModelSwitch | undefined;
         readonly ordinal?: number;
       }) {
+        // fork: promotion keeps the queued message's original evidence. See FORK.md.
+        const originalLinks = input.projection.messages.find(
+          (prior) => prior.id === input.messageId,
+        )?.pullRequestsAtSend;
         const message: OrchestrationV2ConversationMessage = {
           // fork: never rebind a queued message to later heads. See FORK.md.
           ...(input.command.type === "message.dispatch"
             ? capturePullRequests(input.projection.thread, input)
-            : {}),
+            : { pullRequestsAtSend: originalLinks }),
           createdBy: input.createdBy,
           creationSource: input.creationSource,
           ...(input.delegatedCompletion === undefined
