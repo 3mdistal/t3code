@@ -526,6 +526,36 @@ export function waitingReason(input: {
 export const pausedReason = (at: number) =>
   `Held at ${clock(at)} because all agents were paused. After \`resume all\`, held work starts on its own, one thread at a time: board tasks by rank, then the rest oldest first. Choose Resume to start it now.`;
 
+const placeWord = (position: number) => {
+  if (position <= 1) return "next";
+  const suffix =
+    Math.floor(position / 10) % 10 === 1
+      ? "th"
+      : ({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[position % 10];
+  return `${position}${suffix ?? "th"}`;
+};
+
+/**
+ * A held thread's place in the release line, which leads its hold notice while the line moves (`withPlaceInLine`).
+ * It says when it was so, so it stays true after the run starts. `startsAt` is an estimate, and null while the
+ * thread ahead can't start.
+ */
+export const placeInLine = (input: {
+  readonly position: number;
+  readonly startsAt: number | null;
+  readonly at: number;
+}) =>
+  `Waiting to start as of ${clock(input.at)}: ${placeWord(input.position)} in line${input.startsAt === null ? "" : `, expected at about ${clock(input.startsAt)}`}.`;
+
+const PLACE_IN_LINE =
+  /^Waiting to start as of .+?: (?:next|\d+(?:st|nd|rd|th)) in line(?:, [^.]*)?\. /;
+
+/** The hold notice with its place in line replaced, or taken off when `place` is null. */
+export const withPlaceInLine = (notice: string, place: string | null) => {
+  const held = notice.replace(PLACE_IN_LINE, "");
+  return place === null ? held : `${place} ${held}`;
+};
+
 const ORDER_WORDS = { finish: "pause all", stop: "stop all", resume: "resume all" } as const;
 
 /** What Alice sees in the thread where she typed an order. */
