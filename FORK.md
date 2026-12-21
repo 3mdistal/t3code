@@ -26,6 +26,9 @@ headless, and agents may install and test freely on the Mac Mini.
 
 - **Stock T3 must always be able to open the fork's data.** No database migrations, no new persisted event types,
   and settings only under new keys. Switching back to stock T3 is the rollback, so this is what keeps it safe.
+- Upstream's managed-policy baseline, `apps/server/src/policy/fixtures/current.json`, must name every setting a
+  policy can manage (v0.1.17, #57987), so a new fork setting adds its key there too, locked to its default. JSON
+  takes no `fork:` comment; the fork's keys there are `providerPools`, `resourceLimits` and `threadTags`.
 - Keep patches small and attach them at upstream's existing seams. Mark each changed upstream line with a `fork:`
   comment that points here.
 - Put fork-only tests in new `*.fork.test.ts` files or under `scripts/fork/`, so upstream never edits them. Upstream
@@ -120,8 +123,8 @@ which does the same job, so the fork leaves that case to upstream. Upstream's ca
 already retired.
 
 - `apps/server/src/orchestration-v2/Adapters/ClaudeRuntimeRequests.ts` owns callback claims and retirement;
-  `ClaudeAdapterV2.ts` connects SDK callbacks and accepted steers to it.
-- `ClaudeAdapterV2.testkit.ts` exposes SDK callbacks to deterministic replays.
+  `ClaudeAdapter.ts` connects SDK callbacks and accepted steers to it.
+- `ClaudeAdapter.testkit.ts` exposes SDK callbacks to deterministic replays.
 - `apps/server/src/orchestration-v2/ClaudeApprovalLifecycle.fork.test.ts` covers steer, SDK abort (upstream's
   cancel), questions, a parallel subagent permission, late Cancel, and shutdown/startup against a temporary
   SQLite database.
@@ -201,7 +204,9 @@ models; skills come back unmarked, so visible, when time runs out.
 - `apps/server/src/provider/Drivers/CodexDriver.ts`: passes what upstream's `makeCodexSkillsProbe` returns through
   it, so the probe itself stays upstream's. `CodexManagedProvider.ts`: provides the file system to its
   `probeCodexSkillsForCwd` call.
-- `apps/server/src/provider/Drivers/ClaudeSkills.ts`: exports `parseSkillFrontmatter`.
+- `apps/server/src/provider/Drivers/ClaudeSkills.ts`: exports `parseSkillFrontmatter` and `FRONTMATTER_PATTERN`.
+  Since v0.1.17 the parser takes the frontmatter text and a YAML parser loaded on first use (#57461), so
+  `markCodexSkillsUserInvocable` loads `yaml` the same way, inside its deadline.
 - Test: `apps/server/src/provider/codexSkillInvocability.fork.test.ts`, with the slow-disk cases on the test
   clock.
 
@@ -244,11 +249,11 @@ process it belonged to is gone, and the handoff carries the history.
 
 - `packages/provider-core/src/server/ProviderAdapter.ts`: the optional `assertNativeThreadResumable`.
 - `apps/server/src/orchestration-v2/Adapters/ClaudeLostSession.ts`: the transcript scan, used by
-  `Adapters/ClaudeAdapterV2.ts`.
+  `Adapters/ClaudeAdapter.ts`.
 - `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`: calls it before `resumeThread`, and shares the
   "has turns" rule with the turn input through `nativeThreadHasTurnsIn`.
 - Tests: `apps/server/src/orchestration-v2/Adapters/ClaudeLostSession.fork.test.ts` and
-  `apps/server/src/orchestration-v2/testkit/LostClaudeSession.integration.fork.test.ts`. Upstream's resume tests pass
+  `apps/server/src/orchestration-v2/LostClaudeSession.integration.fork.test.ts`. Upstream's resume tests pass
   unchanged.
 
 ### Session checks get their own database reader (`fork:`)
@@ -555,17 +560,17 @@ agent tools add no more than 20 to a thread.
   dialog host in `routes/__root.tsx`; and the menu's tag icon in
   `contextMenuFallback.ts`. `useThreadActionMenu.test.ts` stubs the tag menu, and `agentContextBudget.json` records
   the larger MCP tool list. The harnesses that build the thread tools or the WebSocket handlers provide the read:
-  `ws.test.ts`, `mcp/toolkits/core.test.ts`, `mcp/linkOrigin.test.ts`, `peer/PeerForwarding.test.ts`,
-  `provider/AgentContextBudget.test.ts` and `integration/wireTransferBenchmark.integration.test.ts`.
+  upstream's shared `apps/server/testkit/McpToolkitSupport.ts` provides the real one over its test database, and the
+  few harnesses that build the tools without it provide it themselves.
 - Tests: `packages/contracts/src/threadTags.fork.test.ts`, `packages/shared/src/serverSettings.fork.test.ts`,
   `packages/client-runtime/src/state/threadTagFilter.fork.test.ts`,
   `apps/server/src/threadTags/threadTags.fork.test.ts` (the move, on disk across restarts too, the read and the agent
   tools), `apps/web/src/components/threadActionMenu.logic.fork.test.ts`, the filter's rows in
   `apps/web/src/components/sidebar/sidebarView.fork.test.ts`, and the moves in
   `apps/server/src/resourceLimits/Governor.fork.test.ts`, which read `needs:` tags from the thread and from settings,
-  and again under the claim (O19). `orchestration.listThreadTagNames` over a real socket, with the read provided as
-  `server.ts` provides it, is a fork test in upstream's `apps/server/src/ws.test.ts`, the only harness that builds
-  `Ws.layer`.
+  and again under the claim (O19). Until v0.1.17 a fork test in upstream's `ws.test.ts` also called
+  `orchestration.listThreadTagNames` over a real socket. Upstream rewrote that file without the mocked services it
+  needed (#56221 bans them), so it went; typecheck still fails a build that misses the read's provision.
 
 ### Sidebar filter and sort (`fork:`)
 
@@ -589,6 +594,8 @@ unless the user has set a manual project order. Filters never change the sort or
   the machine as the meta line's label (#40736), so the machine icon no longer needs a slot.
 - Upstream v0.1.12 moved Add project from a header button into the project picker (#33057), which the boring sidebar
   swaps for Sort and Filter, so the Filter menu's Project list starts with Add project.
+- Upstream v0.1.17 hides machines from the project picker too (#25069). The boring sidebar has no picker, so the
+  Filter badge counts the machines that hides, and Clear filters shows them again.
 - The thread on screen stays listed when it doesn't match a tag, status, pull request, pinned or machine filter. Picking projects hides
   other projects' threads, as the stock picker does. A tagged thread sits in one tag folder, a picked tag first,
   then the first by name. A thread with no run counts as Done. The Settled count adds older settled threads that
@@ -598,8 +605,8 @@ unless the user has set a manual project order. Filters never change the sort or
   `SidebarSortMenu.tsx` and `SidebarViewFolderHeader.tsx`.
 - Upstream files it changes: `Sidebar.tsx` (the header buttons, and filtering, sorting and folders in the boring
   sidebar), `SidebarThreadRow.tsx` (the pin's slot, and the project icon on tag and status folder rows) and
-  `packages/client-runtime/src/threadRowLayout.ts` (the default layout's agent slot). It also extends the fork's
-  `threadTags.ts` and `ThreadTagChips.tsx`.
+  `packages/shared/src/sidebarRowLayout.ts` (the default layout's agent slot, there since v0.1.17, #45791). It also
+  extends the fork's `threadTags.ts` and `ThreadTagChips.tsx`.
 - Tests: `apps/web/src/components/sidebar/sidebarView.fork.test.ts` and
   `SidebarFilterMenu.fork.browser.test.tsx`.
 
@@ -741,7 +748,9 @@ Drop this patch when the fork's Mac builds are signed with a Developer ID.
 - `apps/desktop/src/updates/MacAdHocUpdate.ts` (fork only): the signature checks, the staging and its checks, the
   re-signing, and the install script.
 - `apps/desktop/src/electron/ElectronUpdater.ts`: `quitAndInstall` tries it before Squirrel.Mac, and takes the app's
-  log folder and the version being installed. Its install error shows the fork's own reason when it has one.
+  log folder and the version being installed. Its install error shows the fork's own reason when it has one. Since
+  v0.1.17 the updater has Squirrel.Mac stage the update before it quits (`prepareInstall`, #55829), which refuses
+  these builds too, so it skips that step wherever `MacAdHocUpdate.squirrelInstalls` says the app installs itself.
 - `apps/desktop/src/updates/DesktopUpdates.ts`: keeps the downloaded zip once the update is offerable, passes the log
   folder and the downloaded version, and names Squirrel.Mac's signature refusal.
 - `.github/workflows/fork-mac-update-check.yml` and `scripts/fork/smoke-mac-update.ts`: on pull requests that touch
@@ -904,7 +913,7 @@ Users read about it in the Account pools section of `docs/user/providers-claude.
   lines that the patch's required fields need, such as `providerPools: {}` or `markLimited` in a mock. `ws.test.ts`
   also has a marked `withPublishedProviders` helper: `ws.ts` reads `getPublishedProviders` and
   `streamPublishedChanges`, so the helper gives a registry mock those, publishing its own list.
-  `integration/wireTransferBenchmark.integration.test.ts` gives its registry mock the same two, marked. One more
+  `benchmarks/WireTransferBenchmarkLayers.integration.ts` gives its registry the same two, marked. One more
   marked line: the usage widget names an account without a display name by its instance, such as "Claude Agent 1",
   where upstream shows its email's initials, so the trial Nitro app's widget test expects that name. It still
   checks that the email never reaches the widget.
@@ -950,9 +959,11 @@ Users read about it in the Memory and CPU limits section of `docs/user/remote-ac
   next message was reopening it, and both messages failed with nothing retrying them. The pass reads a session's
   runs just before it closes the session. A run written after that read still has to open the session, and `open`
   marks a live session (`opening`) in the same step as it looks it up, so an idle release, this pass's or the idle
-  timer's, leaves the session alone until the open ends. From then on the release's idle-generation guard keeps
-  it. Checkpoint rollback opens a session and rolls back with no run, so a pass during a slow rollback can still
-  close it, as before this patch.
+  timer's, leaves the session alone until the open ends. From then on the release keeps a session whose entry
+  changed since the pass read it, since every change replaces the entry; upstream v0.1.17 dropped the idle
+  generation the pass compared before (#55888), and its own idle timer's guard checks `opening` too. Checkpoint
+  rollback opens a session and rolls back with no run, so a pass during a slow rollback can still close it, as
+  before this patch.
 - A standing thread doesn't wait for memory short of the critical line. teenylilconfig's Plaud watcher names its
   Plaud inbox thread in `standing.json` (below), because that thread files Alice's voice notes as they arrive. On
   Nov 25 a 4-minute filing turn waited 24 minutes in line, then, as the newest turn running, was the first the
@@ -1012,7 +1023,7 @@ Users read about it in the Memory and CPU limits section of `docs/user/remote-ac
   - `LoadBalancingSettings.tsx` shows each machine's limits under its row, and hands a lone machine to
     `MachineLimitsSection`. `settingsSearch.ts` adds search terms.
   - `packages/client-runtime/src/load-balancing.ts`: Auto balance skips a machine over its limits.
-  - `ProviderAdapter.ts` and `ClaudeAdapterV2.ts`: the optional `stopBackgroundTasks`, for Stop now.
+  - `ProviderAdapter.ts` and `ClaudeAdapter.ts`: the optional `stopBackgroundTasks`, for Stop now.
   - `subagentProjection.ts`: `delegatedTaskProgress` counts a child held with a resume note as still working.
   - `orchestratorMcp.ts` in contracts adds `OrchestratorMcpHeldRun` and the optional `held` fields.
     `OrchestratorMcpService.ts` fills them in `readTask`, `readRemoteTask`, `readThread` and `threadRun`, and the
@@ -1347,7 +1358,7 @@ existing awaited-work recovery. An unexpected provider exit also cancels an unde
 visible notice. Intentional Stop stays quiet. There is no migration, event type or setting.
 
 - `apps/server/src/orchestration-v2/Adapters/ClaudeWakeOwnership.ts` owns the query-scoped deadline and handoff;
-  `ClaudeAdapterV2.ts` publishes and probes it at the existing roster and continuation seams. Since v0.1.15 a
+  `ClaudeAdapter.ts` publishes and probes it at the existing roster and continuation seams. Since v0.1.15 a
   `/clear` or start-up retry moves the live process to a new native session ID and re-keys its per-session state
   (#47255); `adoptNativeSessionId` calls `rekey`, so held wakes and their deadlines move with it.
 - `ProviderSessionManager.ts`, `ClaudeWakeCancellation.ts` and the optional in-memory adapter callback persist
@@ -1382,7 +1393,9 @@ stale question wake unless a question it names is still pending, so its check in
 fork's approval and lost-wake notices, which the fork withdraws itself.
 
 Peer thread waits opt in to attention summaries with `seenAttentionIds`. The remote follower acknowledges each
-request or notice after delivery, with stable message IDs for deduplication across retries and restarts. An
+request or notice after delivery, with stable message IDs for deduplication across retries and restarts. Since
+v0.1.17 upstream relays a linked task's blocking questions to its parent itself (#57006), so the follower marks a
+question seen without relaying it; approvals and lost wakes still relay. An
 attention-only return never substitutes for the final delegated result, even when its run has ended. Old
 peers retain their completion-only behavior. There is no persisted schema, event type or setting change.
 
@@ -1459,12 +1472,12 @@ the risk and reason, and how to try again. A reply approving the exact command i
 agent's `t3_thread_send` also arrives as a user message, so that reply doesn't prove a person wrote it.
 
 The setting is on by default, as Alice asked on Nov 10, 2026, and stored under a new key; turning it off stores
-`false`. Off, every request matches upstream's, so the shared settings in `CodexAdapterV2.test.ts` and
-`CodexAdapterV2.testkit.ts` turn it off and the recorded Codex fixtures stay untouched. There is no migration or new
+`false`. Off, every request matches upstream's, so the shared settings in `CodexAdapter.test.ts` and
+`CodexAdapter.testkit.ts` turn it off and the recorded Codex fixtures stay untouched. There is no migration or new
 event type.
 
 - `apps/server/src/orchestration-v2/Adapters/CodexReviewedFullAccess.ts` holds the policy, thread config, which
-  servers to exempt and notice text. `CodexAdapterV2.ts` calls it at turn start and from upstream's `config/read` at
+  servers to exempt and notice text. `CodexAdapter.ts` calls it at turn start and from upstream's `config/read` at
   thread start, resume, fork and rollback, and handles `item/autoApprovalReview/completed`.
 - `packages/contracts/src/settings.ts` adds `reviewFlaggedCommandsInFullAccess`, which the provider settings form
   shows as a switch on the Codex card.
@@ -1557,24 +1570,24 @@ upstream's change request autolinks do, in the same pass, and never inside code 
 ### A delegated task on a linked machine can have its own worktree (`fork:`)
 
 Alice's agents send code work to her cloud machine when the PC is short of memory, and each child there needs a
-checkout T3 makes and tracks. Upstream refused `isolation: "worktree"` for a `delegate_task` with
-`target.environmentId`: a local worktree starts from the parent's commit, which the other machine may not have.
-Such a task now needs `baseRef`, a branch, tag or commit on that project's origin, such as the PR's branch or `main`,
-and the launch there gets `workspaceStrategy: { type: "worktree", baseRef, startFromOrigin: true }`, which fetches the
-ref from origin when that machine doesn't have it. There's no default: the caller always knows whether it means the
-PR or `main`, and a silent `main` would test the wrong code. A missing `baseRef` is refused before anything launches,
-and so is `baseRef` on a shared task there or on any local task, whose worktree still starts from the parent's
-commit. A retry reuses the launch's key, which the other side replays as the same thread and worktree. The other
-machine needs no patch: stock `t3_thread_launch` already takes that strategy.
+checkout T3 makes and tracks. Until v0.1.17 upstream refused `isolation: "worktree"` for a `delegate_task` with
+`target.environmentId`, since a local worktree starts from the parent's commit, which the other machine may not have.
+Since v0.1.17 upstream launches it there from that machine's default branch (#53649). The fork adds `baseRef`, a
+branch, tag or commit on that project's origin, such as the PR's branch, so the child can test the PR's code: the
+launch there gets `workspaceStrategy: { type: "worktree", baseRef, startFromOrigin: true }`, which fetches the ref
+from origin when that machine doesn't have it. Without `baseRef` it starts from the default branch, as upstream's
+does; until v0.1.17 the fork refused that, but the refusal would now override upstream's default. `baseRef` on a
+shared task there or on any local task, whose worktree still starts from the parent's commit, is refused before
+anything launches. A retry reuses the launch's key, which the other side replays as the same thread and worktree.
+The other machine needs no patch: stock `t3_thread_launch` already takes that strategy.
 
 - `packages/contracts/src/orchestratorMcp.ts`: `baseRef` on `delegate_task`, and the `isolation` description.
 - `apps/server/src/peer/RemoteDelegation.ts` forwards the strategy; `apps/server/src/mcp/OrchestratorMcpService.ts`
   refuses `baseRef` for a local task; `apps/server/src/mcp/toolkits/orchestrator/tools.ts` names it in the tool
   description. `apps/server/src/provider/agentContextBudget.json` records the longer tool list.
-- Tests: `apps/server/src/peer/RemoteDelegation.fork.test.ts` covers the forwarded strategy, a shared task, both
-  refusals and a retry. `apps/server/src/mcp/OrchestratorMcpService.fork.test.ts` shows a local worktree task still
-  starts from the parent's commit and refuses `baseRef`. Upstream's "refuses worktree isolation for a task there"
-  in `RemoteDelegation.test.ts` passes unchanged, as the missing `baseRef` refusal.
+- Tests: `apps/server/src/peer/RemoteDelegation.fork.test.ts` covers the forwarded strategy, upstream's default
+  branch without `baseRef`, a shared task's refusal and a retry. `apps/server/src/mcp/OrchestratorMcpService.fork.test.ts`
+  shows a local worktree task still starts from the parent's commit and refuses `baseRef`.
 
 ### An agent recording's repaint ends with its recorder (`fork:`)
 
@@ -1639,13 +1652,13 @@ the push-hooks approval upstream added in v0.1.13 (#42535), still show the card 
 those only when a person has to answer. Supervised and Auto-accept edits show the card as before, apart from Claude's
 upstream "Always allow this session" grant. Nothing is persisted, so there is no migration or new event type.
 
-- `apps/server/src/orchestration-v2/Adapters/McpApprovalPrompts.ts` holds the rule. `ClaudeAdapterV2.ts` checks it
-  and Claude's live permission mode in `onElicitation` before the card, and `CodexAdapterV2.ts` checks it in place of
+- `apps/server/src/orchestration-v2/Adapters/McpApprovalPrompts.ts` holds the rule. `ClaudeAdapter.ts` checks it
+  and Claude's live permission mode in `onElicitation` before the card, and `CodexAdapter.ts` checks it in place of
   upstream's Full access check.
 - Tests: `Adapters/McpApprovalPrompts.fork.test.ts` covers the rule and the answer to Agent-Native's form.
-  `ClaudeAdapterV2.test.ts`'s MCP elicitation tests, whose harness lives in that file, start their turns in Supervised
+  `ClaudeAdapter.test.ts`'s MCP elicitation tests, whose harness lives in that file, start their turns in Supervised
   and add `fork:` cases: Auto and Full access answer, and Auto shows the card once Claude reports Plan or Default.
-  `CodexAdapterV2.test.ts`'s MCP access approval test adds an Auto case.
+  `CodexAdapter.test.ts`'s MCP access approval test adds an Auto case.
 
 ### A turn Claude starts on its own counts as a run of its thread (`fork:`)
 
@@ -1678,9 +1691,9 @@ event type or setting.
   result; `peer/RemoteDelegation.ts` for a task on a linked machine.
 - `apps/server/src/orchestration-v2/Orchestrator.ts`: `isSelfStartedWake` in `dispatchDelegatedTaskRequest` and
   `dispatchRemoteDelegatedTaskRequest`.
-- `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`: `claudeBeginsLaterTurn` and the wake drain's split.
+- `apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts`: `claudeBeginsLaterTurn` and the wake drain's split.
 - Tests: `mcp/selfStartedTurn.fork.test.ts` covers the rule. `TaskCancelNativeSubagent.integration.test.ts`,
-  `peer/RemoteDelegation.test.ts` and `ClaudeAdapterV2.test.ts`, whose harnesses live in those files, add `fork:`
+  `peer/RemoteDelegation.test.ts` and `ClaudeAdapter.test.ts`, whose harnesses live in those files, add `fork:`
   cases: a thread whose run ended is refused, then delegates here or there once its wake is queued, the task joins
   the wake run, and a result it waits for leaves no second wake; and a late wake run leaves the turn Claude began
   after it, whole or begun, for a run of its own.
@@ -1775,7 +1788,7 @@ off in settings. A running session is always used first.
 - `mcpApps/IdleMcpApps.ts` in `apps/server/src` finds the thread's adapter and keeps the processes. It's a
   `Context.Reference` that does nothing by default, so upstream's tests need no new layer. `McpAppRequests.ts` asks
   it once a session turns out to be stopped, and `runtimeLayer.ts` provides it.
-- `Adapters/ClaudeIdleMcpApps.ts` opens the process and waits for the server to connect. `ClaudeAdapterV2.ts` opens
+- `Adapters/ClaudeIdleMcpApps.ts` opens the process and waits for the server to connect. `ClaudeAdapter.ts` opens
   one for a session with the new `idleMcpApps`, and its `mcpAppQuery` uses it. `ProviderAdapter.ts` in
   `packages/provider-core` adds that input and `servesIdleMcpApps`.
 - Contracts add `forCall` to `McpAppToolInfoInput`; `McpAppFrame.tsx` and mobile's `McpAppWebView.tsx` set it.
