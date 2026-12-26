@@ -30,6 +30,7 @@ import {
   MenuSubTrigger,
   MenuTrigger,
 } from "../ui/menu";
+import { SidebarSortControls } from "./SidebarSortControls";
 import { SidebarHeaderIconButton } from "./SidebarThreadHeader";
 import {
   matchesSidebarFilterQuery,
@@ -63,6 +64,7 @@ export interface SidebarFilterMachine {
 
 interface SidebarFilterMenuProps {
   readonly view: SidebarView;
+  readonly folderOrderNote: string | null;
   readonly onViewChange: (update: (view: SidebarView) => SidebarView) => void;
   readonly projects: ReadonlyArray<SidebarFilterProject>;
   readonly projectKeys: ReadonlyArray<string>;
@@ -290,12 +292,12 @@ export function SidebarFilterMenu(props: SidebarFilterMenuProps) {
   );
   const label =
     props.filterCount === 0
-      ? gt`Filter threads`
+      ? gt`Filter, sort and group threads`
       : gt`${plural(
           { count: props.filterCount },
           {
-            one: part`Filter threads, ${{ count: props.filterCount }} filter on`,
-            other: part`Filter threads, ${{ count: props.filterCount }} filters on`,
+            one: part`Filter, sort and group threads, ${{ count: props.filterCount }} filter on`,
+            other: part`Filter, sort and group threads, ${{ count: props.filterCount }} filters on`,
           },
         )}`;
 
@@ -322,7 +324,13 @@ export function SidebarFilterMenu(props: SidebarFilterMenuProps) {
           </span>
         ) : null}
       </MenuTrigger>
-      <MenuPopup align="start" className="w-64">
+      <MenuPopup align="start" className="w-80">
+        <SidebarSortControls
+          view={view}
+          onViewChange={onViewChange}
+          folderOrderNote={props.folderOrderNote}
+        />
+        <MenuSeparator />
         <MenuSearchInput
           autoFocus
           value={query}

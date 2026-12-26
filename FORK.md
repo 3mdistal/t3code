@@ -573,8 +573,8 @@ agent tools add no more than 20 to a thread.
 
 ### Sidebar filter and sort (`fork:`)
 
-With the boring sidebar on (Labs, "Boring sidebar (group by project)"), the header's project picker becomes two
-buttons. Filter picks projects, tags, statuses, pull requests (open, merged, closed, no PR), pinned or not, and the
+With the boring sidebar on (Labs, "Boring sidebar (group by project)"), the header's project picker becomes a
+Filter button. Its popup combines sorting, grouping and filters. Filter picks projects, tags, statuses, pull requests (open, merged, closed, no PR), pinned or not, and the
 machine, shown when there is more than one. A thread matches any pick within a kind, and each kind of filter applies
 on top of the others; a thread with several pull requests matches if any of them does. A badge on the button counts
 what is on, the menu's search finds any option, and Clear filters turns them all off. A picked tag no thread has now,
@@ -597,14 +597,14 @@ unless the user has set a manual project order. Filters never change the sort or
   title; a layout someone arranged keeps its own places. The pin always rides with the title. Upstream v0.1.12 shows
   the machine as the meta line's label (#40736), so the machine icon no longer needs a slot.
 - Upstream v0.1.12 moved Add project from a header button into the project picker (#33057), which the boring sidebar
-  swaps for Sort and Filter, so the Filter menu's Project list starts with Add project.
+  swaps for Filter, so the Filter menu's Project list starts with Add project.
 - The thread on screen stays listed when it doesn't match a tag, status, pull request, pinned or machine filter. Picking projects hides
   other projects' threads, as the stock picker does. A tagged thread sits in one tag folder, a picked tag first,
   then the first by name. A thread with no run counts as Done. The Settled count adds older settled threads that
   haven't loaded yet, which the filters can't see. Right-click a project in the menu to open its settings; pinning
   a project stays on the folder's own menu.
 - Fork files: in `apps/web/src/components/sidebar/`, `sidebarView.ts`, `SidebarFilterMenu.tsx`,
-  `SidebarSortMenu.tsx` and `SidebarViewFolderHeader.tsx`.
+  `SidebarSortControls.tsx` and `SidebarViewFolderHeader.tsx`.
 - Upstream files it changes: `Sidebar.tsx` (the header buttons, and filtering, sorting and folders in the boring
   sidebar), `SidebarThreadRow.tsx` (the pin's slot, and the project icon on tag and status folder rows) and
   `packages/client-runtime/src/threadRowLayout.ts` (the default layout's agent slot). It also extends the fork's

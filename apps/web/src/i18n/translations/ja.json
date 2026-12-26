@@ -21124,14 +21124,14 @@
   "90a349d827d1dcf5": "下書きを破棄",
   "a3e2e8862c3f10e6": "Any",
   "8116f33106e0b1f4": "Removed machine",
-  "f90f0350d232b28f": "Filter threads",
-  "95d038a094cbac06": [
+  "94224ec4d3404062": "Filter, sort and group threads",
+  "b6b6ea5872dd2548": [
     [
       "count",
       "plural",
       {
-        "one": ["Filter threads, ", ["count"], " filter on"],
-        "other": ["Filter threads, ", ["count"], " filters on"]
+        "one": ["Filter, sort and group threads, ", ["count"], " filter on"],
+        "other": ["Filter, sort and group threads, ", ["count"], " filters on"]
       }
     ]
   ],
@@ -21198,8 +21198,6 @@
   "e4873c2fb95a44ab": "Needs me first",
   "2726cabbee1d0d96": "Needs me last",
   "f6235d8bc88ba5ac": [["order"], ". Switch to ", ["next"]],
-  "d1377ea376105ba4": ["Sort threads: ", ["sort"], ", ", ["order"], ", grouped by ", ["grouping"]],
-  "ebfc99ef1c9da2d6": "Thread display",
   "079c938b15263152": [
     [
       "count",
