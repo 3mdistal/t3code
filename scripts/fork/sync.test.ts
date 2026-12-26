@@ -3,8 +3,9 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
 
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { isInertWorkflow, regenerateWorkflows } from "./ci-workflows.ts";
 import {
@@ -12,29 +13,31 @@ import {
   conflictBrief,
   linkUpstreamPullRequests,
   memoryAllowsLaunch,
-  pickClaudeAccount,
   rebaseStack,
   runAndReport,
   unshallow,
 } from "./sync.ts";
+import { forkSyncBinding } from "./codexForkSync.ts";
+import { astraLaunch } from "./syncAstra.ts";
 
-describe("pickClaudeAccount", () => {
-  it("picks the account with the most room in its tightest window", () => {
-    const output = [
-      'claudeAgent {"five_hour":{"utilization":23},"seven_day":{"utilization":45}}',
-      'claudeAgent_full {"five_hour":{"utilization":0},"seven_day":{"utilization":100}}',
-      'claudeAgent_apple {"five_hour":{"utilization":18},"seven_day":{"utilization":3}}',
-      "claudeAgent_broken credentials unreadable: ENOENT",
-      'claudeAgent_busy {"five_hour":{"utilization":60},"seven_day":{"utilization":5}}',
-    ].join("\n");
-    expect(pickClaudeAccount(output)).toBe("claudeAgent_apple");
+it("imports sync from the PC runner with only tracked scripts/fork files and a module manifest", () => {
+  using runner = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "fork-runner-"));
+  const scripts = NodePath.join(runner.path, "scripts", "fork");
+  const tracked = NodeChildProcess.execFileSync("git", ["ls-files", "-z", "--", "."], {
+    cwd: import.meta.dirname,
+    encoding: "utf8",
   });
-
-  it("finds nothing when every account is used up or unreadable", () => {
-    expect(
-      pickClaudeAccount('a {"five_hour":{"utilization":100}}\r\nb HTTP 401\r\n'),
-    ).toBeUndefined();
-  });
+  for (const file of tracked.split("\0").filter(Boolean)) {
+    const target = NodePath.join(scripts, file);
+    NodeFS.mkdirSync(NodePath.dirname(target), { recursive: true });
+    NodeFS.copyFileSync(NodePath.join(import.meta.dirname, file), target);
+  }
+  NodeFS.writeFileSync(NodePath.join(runner.path, "package.json"), '{"type":"module"}');
+  NodeChildProcess.execFileSync(
+    process.execPath,
+    ["--input-type=module", "--eval", 'import "./scripts/fork/sync.ts"'],
+    { cwd: runner.path, env: {} },
+  );
 });
 
 describe("memoryAllowsLaunch", () => {
@@ -133,6 +136,11 @@ function scratchClone(input: {
 
   const worktree = NodePath.join(dir, "v0.0.2");
   return {
+    localRemotes: () => {
+      git(clone, "update-ref", "refs/heads/fork/main", "origin/fork/main");
+      for (const remote of ["origin", "upstream"]) git(clone, "remote", "add", remote, clone);
+      return clone;
+    },
     worktree,
     show: (path: string) => git(worktree, "show", `HEAD:${path}`),
     git: (...args: Array<string>) => git(worktree, ...args),
@@ -274,6 +282,11 @@ describe("conflictBrief", () => {
 function fakeT3(dir: string) {
   const calls = NodePath.join(dir, "calls.jsonl");
   const brief = NodePath.join(dir, "brief.txt");
+  const help = NodePath.join(dir, "help");
+  NodeFS.writeFileSync(
+    help,
+    "FLAGS\n  --base-dir string\n  --title string\n  --provider string\n  --model string\n  --option string  Model option as id=value.\r\n                  Repeat for\r\n                  more.\r\n  --another string Repeat for more.",
+  );
   const failFlag = NodePath.join(dir, "fail");
   const script = NodePath.join(dir, "t3.mjs");
   NodeFS.writeFileSync(
@@ -281,7 +294,7 @@ function fakeT3(dir: string) {
     [
       'import * as NodeFS from "node:fs";',
       "const args = process.argv.slice(2);",
-      'if (args.includes("--help")) { console.log("--option"); process.exit(0); }',
+      `if (args.includes("--help")) { console.log(NodeFS.readFileSync(${JSON.stringify(help)}, "utf8")); process.exit(0); }`,
       `NodeFS.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + "\\n");`,
       `NodeFS.writeFileSync(${JSON.stringify(brief)}, NodeFS.readFileSync(0, "utf8"));`,
       `if (NodeFS.existsSync(${JSON.stringify(failFlag)})) { console.error("boom"); process.exit(3); }`,
@@ -302,6 +315,8 @@ function fakeT3(dir: string) {
   }
   return {
     t3,
+    help,
+    args: () => JSON.parse(NodeFS.readFileSync(calls, "utf8").trim()),
     starts: () =>
       NodeFS.existsSync(calls) ? NodeFS.readFileSync(calls, "utf8").trim().split("\n").length : 0,
     brief: () => NodeFS.readFileSync(brief, "utf8"),
@@ -310,10 +325,144 @@ function fakeT3(dir: string) {
   };
 }
 
+const CHECKED = "2026-12-01T10:00:00.000Z";
+const RESET = "2026-12-01T12:00:00.000Z";
+
+function astraFixture(dir: string) {
+  const userdata = NodePath.join(dir, "userdata");
+  const root = NodePath.join(dir, "project");
+  const env = { T3CODE_HOME: dir, CODEX_HOME: NodePath.join(dir, "codex") };
+  NodeFS.mkdirSync(env.CODEX_HOME);
+  const credential = NodePath.join(env.CODEX_HOME, "auth.json");
+  NodeFS.writeFileSync(credential, "fixture");
+  NodeFS.writeFileSync(
+    NodePath.join(env.CODEX_HOME, "config.toml"),
+    '[mcp_servers.openrouter.env]\nOPENROUTER_API_KEY = "fixture"',
+  );
+  NodeFS.mkdirSync(userdata);
+  NodeFS.mkdirSync(root);
+  NodeFS.mkdirSync(NodePath.join(dir, "caches"));
+  using db = new NodeSqlite.DatabaseSync(NodePath.join(userdata, "statev2.sqlite"));
+  db.exec(
+    "CREATE TABLE projection_projects (project_id TEXT, workspace_root TEXT, deleted_at TEXT, archived_at TEXT, default_thread_env_mode TEXT)",
+  );
+  db.prepare("INSERT INTO projection_projects VALUES (?, ?, NULL, NULL, NULL)").run(
+    "project-1",
+    root,
+  );
+  NodeFS.writeFileSync(
+    NodePath.join(userdata, "server-runtime.json"),
+    JSON.stringify({
+      version: 1,
+      pid: 123,
+      origin: "http://127.0.0.1:3773",
+      startedAt: "2026-12-01T09:00:00.000Z",
+      managedPolicy: null,
+    }),
+  );
+  const codex = {
+    driver: "codex",
+    enabled: true,
+    usageAccess: "allowed",
+    config: {
+      binaryPath: "codex",
+      homePath: "",
+      shadowHomePath: "",
+      launchArgs: "",
+      customModels: [],
+    },
+  };
+  const settings = (overrides = {}) => {
+    const path = NodePath.join(userdata, "settings.json");
+    NodeFS.writeFileSync(
+      path,
+      JSON.stringify({ providerInstances: { codex, codex_collectors: codex }, ...overrides }),
+    );
+    NodeFS.utimesSync(path, 1, 1);
+  };
+  settings();
+  const auth = {
+    status: "authenticated",
+    type: "chatgpt",
+    label: "ChatGPT Pro 500 Subscription",
+    email: "fixture@example.invalid",
+    workspaceId: "personal",
+  };
+  const primary = {
+    id: "primary",
+    kind: "session",
+    usedPercent: 42,
+    resetsAt: RESET,
+    windowDurationMins: 300,
+  };
+  const secondary = { ...primary, id: "secondary", kind: "weekly", windowDurationMins: 10080 };
+  const usageLimits = {
+    checkedAt: CHECKED,
+    windows: [{ ...secondary, id: "primary" }],
+    resetCredits: { availableCount: 1 },
+  };
+  const file = NodeFS.lstatSync(credential, { bigint: true });
+  const proof = (usage: unknown) => ({
+    version: 2,
+    pin: "codex",
+    ordinaryUsageAllowed: true,
+    binding: forkSyncBinding(file, env.CODEX_HOME, 123, auth, usage, "codex"),
+  });
+  const model = {
+    slug: "gpt-6.3-astra",
+    isCustom: false,
+    capabilities: {
+      optionDescriptors: [
+        { id: "reasoningEffort", type: "select", options: [{ id: "high" }] },
+        { id: "serviceTier", type: "select", options: [{ id: "default" }] },
+      ],
+    },
+  };
+  const cache = NodePath.join(dir, "caches", "codex.json");
+  const publish = (overrides: Record<string, unknown> = {}) =>
+    NodeFS.writeFileSync(
+      cache,
+      JSON.stringify({
+        instanceId: "codex",
+        driver: "codex",
+        installed: true,
+        enabled: true,
+        status: "ready",
+        continuation: { groupKey: `codex:home:${env.CODEX_HOME}` },
+        checkedAt: CHECKED,
+        auth,
+        models: [model],
+        usageLimits,
+        forkSync: proof(overrides.usageLimits ?? usageLimits),
+        ...overrides,
+      }),
+    );
+  publish();
+  return {
+    env,
+    root,
+    cache,
+    settings,
+    publish,
+    auth,
+    model,
+    usageLimits,
+    primary,
+    secondary,
+    credential,
+    codex,
+    proof: proof(usageLimits),
+  };
+}
+
 describe("runAndReport", () => {
   const scratch = () => {
-    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-sync-report-"));
+    const dir = NodeFS.realpathSync.native(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-sync-report-")),
+    );
     const t3 = fakeT3(dir);
+    const fixture = astraFixture(dir);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(CHECKED) + 60_000);
     const exitCode = process.exitCode;
     const options = (clone: string) => ({
       clone,
@@ -321,7 +470,7 @@ describe("runAndReport", () => {
       dryRun: false,
       threadProject: "project-1",
       t3: t3.t3,
-      usageTool: undefined,
+      launchEnvironment: fixture.env,
       memgate: undefined,
       basedOn: undefined,
     });
@@ -330,14 +479,298 @@ describe("runAndReport", () => {
     return {
       dir,
       t3,
+      fixture,
       options,
       state,
       [Symbol.dispose]: () => {
+        clock.mockRestore();
         process.exitCode = exitCode;
         NodeFS.rmSync(dir, { recursive: true, force: true });
       },
     };
   };
+
+  it("holds a normal conflict, then retries once on the verified direct pin", async () => {
+    using repo = scratch();
+    using git = scratchClone({ fork: { "app.txt": "fork\n" }, upstream: { "app.txt": "new\n" } });
+    const { root, settings, publish, proof, codex, env } = repo.fixture;
+    const options = {
+      ...repo.options(git.localRemotes()),
+      threadProject: root,
+      launchEnvironment: { ...env, T3_ASTRA_INSTANCE: "codex" },
+    };
+    settings({
+      providerInstances: { codex, codex_collectors: { ...codex, enabled: false } },
+      projectSettingsOverrides: {
+        "project-1": { providerInstances: { codex_collectors: { enabled: true } } },
+      },
+    });
+    publish({ forkSync: { ...proof, pin: "codex_collectors" } });
+    await runAndReport(options);
+    expect(repo.state()).toMatchObject({
+      target: "v0.0.2",
+      status: "needs-agent",
+      detail: "rebase conflict",
+      threadStartFailure: expect.any(String),
+    });
+    expect(repo.state().threadId).toBeUndefined();
+    expect(repo.t3.starts()).toBe(0);
+    publish();
+    await runAndReport(options);
+    expect(repo.t3.args().slice(0, 4)).toEqual(["thread", "start", "project-1", "-"]);
+    expect(repo.t3.brief()).toContain("app.txt");
+    expect(repo.state().threadId).toBe("thread-1");
+    await runAndReport(options);
+    expect(repo.t3.starts()).toBe(1);
+  });
+
+  it("never infers permission from percentages, the scheduler, or a previous login", async () => {
+    using repo = scratch();
+    const { env, publish, proof, credential, auth, usageLimits } = repo.fixture;
+    const options = repo.options(NodePath.join(repo.dir, "missing"));
+    for (const forkSync of [
+      undefined,
+      { ...proof, version: 0 },
+      { ...proof, version: 1 },
+      { ...proof, pin: undefined },
+      { ...proof, pin: null },
+      { ...proof, pin: "pool_codex" },
+      ...[false, null, undefined].map((ordinaryUsageAllowed) => ({
+        ...proof,
+        ordinaryUsageAllowed,
+      })),
+    ]) {
+      publish({ forkSync });
+      await runAndReport(options);
+      expect(repo.state().threadId).toBeUndefined();
+      expect(repo.state().threadStartFailure).toContain("included usage");
+    }
+    for (const change of [
+      { auth: { ...auth, email: "other@example.invalid" } },
+      { auth: { ...auth, workspaceId: "other" } },
+      {
+        usageLimits: { ...usageLimits, windows: [{ ...usageLimits.windows[0], usedPercent: 1 }] },
+        forkSync: proof,
+      },
+    ]) {
+      publish(change);
+      expect(astraLaunch("project-1", env).args).toBeUndefined();
+    }
+    publish();
+    expect(astraLaunch("project-1", env).args).toBeDefined();
+    NodeFS.renameSync(credential, credential + ".old");
+    NodeFS.writeFileSync(credential, "changed");
+    await runAndReport(options);
+    expect(repo.state().threadId).toBeUndefined();
+    expect(repo.t3.starts()).toBe(0);
+  });
+
+  it("never drops options for old CLIs or runs on an unreadable cache", async () => {
+    using repo = scratch();
+    const options = repo.options(NodePath.join(repo.dir, "missing"));
+    const help = NodeFS.readFileSync(repo.t3.help, "utf8");
+    NodeFS.writeFileSync(repo.t3.help, help.replace("--option", "--options"));
+    await runAndReport(options);
+    expect(repo.state().threadStartFailure).toContain("flags");
+    NodeFS.writeFileSync(repo.t3.help, help.replace("Repeat for", ""));
+    await runAndReport(options);
+    expect(repo.state().threadStartFailure).toContain("flags");
+    NodeFS.writeFileSync(repo.t3.help, help);
+    NodeFS.writeFileSync(repo.fixture.cache, "private broken json");
+    await runAndReport(options);
+    expect(repo.state().threadStartFailure).toContain("cache");
+    expect(repo.state().threadStartFailure).not.toContain("private");
+    expect(repo.t3.starts()).toBe(0);
+    repo.fixture.publish();
+    await runAndReport(options);
+    expect(repo.t3.starts()).toBe(1);
+  });
+
+  it("checks the effective workspace before accepting the registered project root", () => {
+    using repo = scratch();
+    const { env, settings, root } = repo.fixture;
+    const check = () => astraLaunch("project-1", env).args;
+    const projectFile = NodePath.join(root, "t3.json");
+    const override = (mode: string) => ({
+      projectSettingsOverrides: { "project-1": { defaultThreadEnvMode: mode } },
+    });
+    for (const mode of ["worktree", "unknown"]) {
+      settings({ defaultThreadEnvMode: "local", ...override(mode) });
+      expect(check()).toBeUndefined();
+      settings({ defaultThreadEnvMode: mode });
+      expect(check()).toBeUndefined();
+      settings({ defaultThreadEnvMode: null });
+      NodeFS.writeFileSync(projectFile, JSON.stringify({ defaultThreadEnvMode: mode }));
+      expect(check()).toBeUndefined();
+      NodeFS.unlinkSync(projectFile);
+    }
+    NodeFS.writeFileSync(projectFile, "{");
+    expect(check()).toBeUndefined();
+    NodeFS.writeFileSync(projectFile, '{"defaultThreadEnvMode":"worktree"}');
+    settings({ defaultThreadEnvMode: "local" });
+    expect(check()).toBeDefined();
+    settings({ defaultThreadEnvMode: "worktree", ...override("local") });
+    expect(check()).toBeDefined();
+    NodeFS.unlinkSync(projectFile);
+    using db = new NodeSqlite.DatabaseSync(NodePath.join(repo.dir, "userdata", "statev2.sqlite"));
+    db.exec("UPDATE projection_projects SET default_thread_env_mode = 'worktree'");
+    settings();
+    expect(check()).toBeUndefined();
+    settings({ projectSettingsFolded: true });
+    expect(check()).toBeDefined();
+  });
+
+  it("checks Codex routing throughout the launch path without mistaking MCP variables for endpoints", () => {
+    using repo = scratch();
+    const { env, root } = repo.fixture;
+    const check = () => astraLaunch("project-1", env).args;
+    expect(
+      astraLaunch("project-1", { ...env, OTHER_BASE_URL: "fixture", OPENROUTER_API_KEY: "fixture" })
+        .args,
+    ).toBeDefined();
+    for (const key of ["CODEX_BASE_URL", "CODEX_API_ENDPOINT", "CHATGPT_BASE_URL"]) {
+      expect(astraLaunch("project-1", { ...env, [key]: "fixture" }).args, key).toBeUndefined();
+    }
+    const parent = NodePath.join(repo.dir, ".codex");
+    NodeFS.mkdirSync(parent);
+    const config = NodePath.join(parent, "config.toml");
+    for (const key of [
+      "model_provider",
+      "openai_base_url",
+      "chatgpt_base_url",
+      "codex_base_url",
+      "model_catalog_url",
+      "base_url",
+      "api_key",
+    ]) {
+      NodeFS.writeFileSync(config, `[profiles.test]\n"${key}" = "fixture"`);
+      expect(check(), key).toBeUndefined();
+    }
+    NodeFS.writeFileSync(
+      config,
+      '[mcp_servers.other.env]\nOTHER_BASE_URL = "fixture"\nOPENROUTER_API_KEY = "fixture"',
+    );
+    expect(check()).toBeDefined();
+    NodeFS.appendFileSync(config, '\n[profiles.test]\nopenai_base_url = "fixture"');
+    expect(check()).toBeUndefined();
+    NodeFS.unlinkSync(config);
+    const alias = NodePath.join(repo.dir, "alias");
+    NodeFS.symlinkSync(root, alias, "junction");
+    using db = new NodeSqlite.DatabaseSync(NodePath.join(repo.dir, "userdata", "statev2.sqlite"));
+    db.prepare("UPDATE projection_projects SET workspace_root = ?").run(alias);
+    expect(check()).toBeUndefined();
+  });
+
+  it("refuses ambiguous, custom, pooled and metered targets", () => {
+    using repo = scratch();
+    const { env, settings, publish, auth, model, root, codex } = repo.fixture;
+    using db = new NodeSqlite.DatabaseSync(NodePath.join(repo.dir, "userdata", "statev2.sqlite"));
+    db.prepare("INSERT INTO projection_projects VALUES (?, ?, NULL, NULL, NULL)").run(
+      "second",
+      root,
+    );
+    expect(astraLaunch(root, env).args).toBeUndefined();
+    expect(
+      astraLaunch("project-1", { ...env, OPENAI_BASE_URL: "https://example.invalid" }).args,
+    ).toBeUndefined();
+    NodeFS.mkdirSync(NodePath.join(root, ".codex"));
+    const config = NodePath.join(root, ".codex", "config.toml");
+    NodeFS.writeFileSync(config, 'model_provider = "proxy"');
+    expect(astraLaunch("project-1", env).args).toBeUndefined();
+    NodeFS.unlinkSync(config);
+    const check = () => astraLaunch("project-1", env);
+    expect(astraLaunch("missing", env).args).toBeUndefined();
+    for (const instance of [
+      undefined,
+      { driver: "other" },
+      { ...codex, enabled: false },
+      { ...codex, usageAccess: "denied" },
+      {
+        ...codex,
+        environment: [{ name: "OPENAI_BASE_URL", value: "https://example.invalid" }],
+      },
+      { ...codex, config: { launchArgs: "-c model_provider=proxy" } },
+      { ...codex, config: { setupMode: "managed" } },
+      { ...codex, config: { baseUrl: "https://example.invalid" } },
+    ]) {
+      settings({ providerInstances: { codex: instance } });
+      expect(check().args).toBeUndefined();
+    }
+    settings({
+      projectSettingsOverrides: {
+        "project-1": { providerInstances: { codex: { enabled: false } } },
+      },
+    });
+    expect(check().args).toBeUndefined();
+    settings({ providerPools: { codex: { memberInstanceIds: ["codex", "other"] } } });
+    expect(check().args).toBeUndefined();
+    settings({ resourceLimits: { overflow: { environmentId: "elsewhere" } } });
+    expect(check().args).toBeUndefined();
+    settings({ resourceLimits: { overflow: { environmentId: "elsewhere", mode: "off" } } });
+    expect(check().args).toBeDefined();
+    for (const change of [
+      { instanceId: "other" },
+      { driver: "other" },
+      { modelsRetained: true },
+      { auth: { ...auth, type: "apiKey" } },
+      { auth: { ...auth, endpoint: "https://example.invalid" } },
+      { auth: { ...auth, label: "ChatGPT Business Subscription" } },
+      { models: [{ ...model, isCustom: true }] },
+      {
+        models: [
+          {
+            ...model,
+            capabilities: { optionDescriptors: model.capabilities.optionDescriptors.slice(0, 1) },
+          },
+        ],
+      },
+    ]) {
+      publish(change);
+      expect(check().args, JSON.stringify(change)).toBeUndefined();
+    }
+  });
+
+  it("holds for missing, stale, malformed or exhausted Codex windows, even with reset credits", () => {
+    using repo = scratch();
+    const { env, publish, primary, secondary, usageLimits } = repo.fixture;
+    publish({ usageLimits: { ...usageLimits, windows: [primary, secondary] } });
+    expect(astraLaunch("project-1", env).args).toBeDefined();
+    for (const change of [
+      { limitedUntil: RESET },
+      { usageLimits: undefined },
+      { usageLimits: { ...usageLimits, unavailable: { reason: "probeFailed" } } },
+      { usageLimits: { ...usageLimits, checkedAt: RESET } },
+      ...["2026-12-01T09:56:00.000Z", RESET].map((checkedAt) => ({
+        checkedAt,
+        usageLimits: { ...usageLimits, checkedAt },
+      })),
+      { usageLimits: { ...usageLimits, checkedAt: "2026-12-01T09:56:00.000Z" } },
+      { usageLimits: { ...usageLimits, zeroSpendCap: true } },
+      ...[
+        [],
+        [secondary],
+        [primary],
+        [{ ...secondary, id: "primary", windowDurationMins: undefined }],
+        [primary, { ...secondary, usedPercent: 100 }],
+        [primary, secondary, { ...primary, id: "individual", kind: "monthly", usedPercent: 100 }],
+        ...[
+          { usedPercent: 100 },
+          { usedPercent: -1 },
+          { usedPercent: "1" },
+          { usedPercent: null },
+          { resetsAt: CHECKED },
+          { resetsAt: "bad" },
+          { resetsAt: undefined },
+          { modelIds: ["other"] },
+        ].map((bad) => [{ ...primary, ...bad }, secondary]),
+      ].map((windows) => ({
+        usageLimits: { ...usageLimits, windows, resetCredits: { availableCount: 1 } },
+      })),
+    ]) {
+      publish(change);
+      expect(astraLaunch("project-1", env).args, JSON.stringify(change)).toBeUndefined();
+    }
+  });
 
   it("starts one thread for each distinct error a run throws", async () => {
     using repo = scratch();
@@ -345,6 +778,24 @@ describe("runAndReport", () => {
 
     await runAndReport(repo.options(missing));
     expect(repo.t3.starts()).toBe(1);
+    expect(repo.t3.args()).toEqual([
+      "thread",
+      "start",
+      "project-1",
+      "-",
+      "--base-dir",
+      repo.dir,
+      "--provider",
+      "codex",
+      "--model",
+      "gpt-6.3-astra",
+      "--option",
+      "reasoningEffort=high",
+      "--option",
+      "serviceTier=default",
+      "--title",
+      "Fork sync: the run failed",
+    ]);
     expect(repo.t3.brief()).toContain("`node scripts/fork/sync.ts run` threw");
     expect(repo.t3.brief()).toContain("task-log.mjs find fork sync");
     expect(repo.state()).toMatchObject({ status: "needs-agent", threadId: "thread-1" });

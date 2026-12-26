@@ -5,6 +5,8 @@ import {
   ProviderInstanceId,
   type ServerProvider,
 } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
@@ -13,6 +15,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as ProviderHost from "./ProviderHost.ts";
 import { makeManagedServerProvider } from "./managedProvider.ts";
+import { forkSyncEvidence, markForkSyncUsage } from "./usageLimits.ts";
 
 // fork: a pooled account's usage-limit cooldown, and rechecks with no T3 window open, see FORK.md.
 
@@ -172,6 +175,64 @@ describe("makeManagedServerProvider", () => {
       yield* provider.applyUsageLimits({ ...tick, windows: healthy.windows });
       assert.isUndefined((yield* provider.getSnapshot).usageLimits);
     }).pipe(Effect.scoped, Effect.provide(layerAlwaysRunTest)),
+  );
+
+  it.effect.each(["failure", "missing", "limit"] as const)(
+    "revokes unpinned evidence on %s even across an in-flight full check",
+    (event) =>
+      Effect.gen(function* () {
+        const checkedAt = refreshedSnapshot.checkedAt;
+        const limits = {
+          checkedAt,
+          windows: [{ id: "primary", kind: "weekly", label: "Weekly", usedPercent: 12 }],
+        } as const;
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        let checks = 0;
+        const provider = yield* makeManagedServerProvider({
+          resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+          getSettings: Effect.succeed({ enabled: true }),
+          streamSettings: Stream.empty,
+          haveSettingsChanged: () => false,
+          initialSnapshot: () => Effect.succeed(initialSnapshot),
+          checkProvider: Effect.gen(function* () {
+            const usageLimits = { ...limits };
+            markForkSyncUsage(usageLimits, "fixture", null);
+            if (++checks === 2) {
+              yield* Deferred.succeed(started, undefined);
+              yield* Deferred.await(release);
+            }
+            return { ...refreshedSnapshot, usageLimits };
+          }),
+          checkUsageLimits: Effect.succeed(
+            event === "missing"
+              ? undefined
+              : {
+                  checkedAt,
+                  windows: [],
+                  unavailable: { reason: "probeFailed" as const },
+                },
+          ),
+          refreshInterval: 0,
+        });
+        yield* Stream.runHead(provider.streamChanges);
+        assert.isDefined(forkSyncEvidence((yield* provider.getSnapshot).usageLimits));
+        const inFlight = yield* Effect.forkChild(provider.refresh);
+        yield* Deferred.await(started);
+        const invalidate =
+          event === "limit"
+            ? provider.applyUsageLimits({ checkedAt, windows: [], invalidateEvidence: true })
+            : provider.refreshUsage!();
+        yield* invalidate;
+        const revoked = yield* provider.getSnapshot;
+        assert.deepStrictEqual(revoked.usageLimits, limits);
+        assert.isUndefined(forkSyncEvidence(revoked.usageLimits));
+        yield* Deferred.succeed(release, undefined);
+        assert.isUndefined(forkSyncEvidence((yield* Fiber.join(inFlight)).usageLimits));
+        yield* provider.applyUsageLimits(limits);
+        assert.isUndefined(forkSyncEvidence((yield* provider.getSnapshot).usageLimits));
+        assert.isDefined(forkSyncEvidence((yield* provider.refresh).usageLimits));
+      }).pipe(Effect.provide(layerAlwaysRunTest)),
   );
 
   it.effect("keeps the later cooldown across probes and clears it when the account changes", () =>

@@ -6,6 +6,22 @@ import type {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
+// fork: copies and restarts must not renew the original usage evidence. See FORK.md.
+const proof = Symbol("forkSync");
+export function markForkSyncUsage(usage: object, binding: string, pin: "codex" | null) {
+  Object.defineProperty(usage, proof, {
+    value: { version: 2, pin, ordinaryUsageAllowed: true, binding },
+  });
+}
+
+export function forkSyncEvidence(usage: object | undefined) {
+  return (usage as { [proof]?: unknown } | undefined)?.[proof];
+}
+
+export function withoutForkSyncEvidence(usage: ServerProviderUsageLimits | undefined) {
+  return usage && forkSyncEvidence(usage) ? { ...usage } : usage;
+}
+
 const WINDOW_KIND_ORDER: Record<ServerProviderUsageWindow["kind"], number> = {
   session: 0,
   weekly: 1,
@@ -118,7 +134,8 @@ export function resolveUsageLimitsAfterProbe(input: {
 }): ServerProviderUsageLimits | undefined {
   const { published, probed } = input;
   if (probed?.unavailable?.reason === "probeFailed" && published && !published.unavailable) {
-    return published;
+    // fork: a failed probe may preserve bars but cannot renew sync access. See FORK.md.
+    return withoutForkSyncEvidence(published);
   }
   if (
     published &&

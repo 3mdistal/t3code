@@ -27,6 +27,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
@@ -335,6 +336,7 @@ describe("reviewed full access in a session", () => {
   const transcript = (
     reviewed: boolean,
     reroute = false,
+    limits: ReadonlyArray<CodexReplay.CodexAppServerReplayEntry> = [],
   ): CodexReplay.CodexAppServerReplayTranscript => {
     const threadStartId = 3;
     // Upstream names the thread and rereads its config before the first turn.
@@ -513,6 +515,7 @@ describe("reviewed full access in a session", () => {
         ...(reroute
           ? []
           : [
+              ...limits,
               review("review-approved", "approved"),
               review("review-denied", "denied"),
               review("review-aborted", "aborted"),
@@ -607,10 +610,12 @@ describe("reviewed full access in a session", () => {
     readonly t3Server: boolean;
     readonly rejoin?: "resume" | "fork" | "restart";
     readonly reroute?: boolean;
+    readonly limits?: ReadonlyArray<CodexReplay.CodexAppServerReplayEntry>;
+    readonly onUsageLimits?: CodexAdapterV2.CodexAdapterV2Options["onUsageLimits"];
   }) =>
     Effect.gen(function* () {
       const { reviewed, t3Server } = input;
-      const scripted = transcript(reviewed, input.reroute);
+      const scripted = transcript(reviewed, input.reroute, input.limits);
       const threadStartResult = scripted.entries.flatMap((entry) =>
         entry.type === "emit_inbound" && entry.label === "thread/start" ? [entry.frame] : [],
       )[0] as { readonly result: { readonly thread: object } };
@@ -662,6 +667,7 @@ describe("reviewed full access in a session", () => {
       const driver = yield* CodexReplay.makeReplayDriver(replay, {});
       const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
         instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+        ...(input.onUsageLimits ? { onUsageLimits: input.onUsageLimits } : {}),
         quotaSnapshot: Effect.succeed({
           usageLimits: codexRateLimitsToLimits({
             checkedAt: "1970-01-01T00:00:00.000Z",
@@ -833,6 +839,48 @@ describe("reviewed full access in a session", () => {
         ),
       ),
     );
+
+  it.effect("revokes sync eligibility on spend and rate limits even with no changed windows", () =>
+    Effect.gen(function* () {
+      const snapshot = {
+        type: "emit_inbound" as const,
+        label: "account/rateLimits/updated",
+        frame: {
+          method: "account/rateLimits/updated",
+          params: {
+            rateLimits: {
+              limitId: "codex",
+              primary: { usedPercent: 100, resetsAt: 2000100000, windowDurationMins: 300 },
+            },
+          },
+        },
+      };
+      const invalidations = yield* Queue.unbounded<number>();
+      yield* run({
+        reviewed: false,
+        t3Server: false,
+        limits: [
+          snapshot,
+          ...[
+            { spendControlReached: true },
+            {
+              ...snapshot.frame.params.rateLimits,
+              rateLimitReachedType: "rate_limit_reached",
+            },
+          ].map((rateLimits) => ({
+            ...snapshot,
+            frame: { method: "account/rateLimits/updated", params: { rateLimits } },
+          })),
+        ],
+        onUsageLimits: (report) =>
+          report.invalidateEvidence
+            ? Queue.offer(invalidations, report.windows.length).pipe(Effect.asVoid)
+            : Effect.void,
+      });
+      assert.equal(yield* Queue.take(invalidations), 0);
+      assert.equal(yield* Queue.take(invalidations), 0);
+    }),
+  );
 
   it.effect("declines a steer after Codex reroutes the pinned turn", () =>
     run({ reviewed: false, t3Server: false, reroute: true }).pipe(

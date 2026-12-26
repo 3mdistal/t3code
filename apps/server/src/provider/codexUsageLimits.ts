@@ -1,5 +1,4 @@
 import type {
-  ProviderUsageLimitsUpdate,
   ServerProviderResetCredits,
   ServerProviderUsageLimits,
   ServerProviderUsageWindow,
@@ -8,6 +7,7 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import type * as CodexErrors from "effect-codex-app-server/errors";
 
+import type { ProviderUsageLimitsReport } from "@t3tools/provider-core/server/snapshot"; // fork: see FORK.md.
 import { clampPercent, makeUsageLimits } from "@t3tools/provider-core/server/usageLimits";
 
 interface CodexRateLimitWindow {
@@ -20,6 +20,7 @@ export interface CodexRateLimitSnapshot {
   readonly limitId?: string | null;
   readonly planType?: string | null;
   readonly rateLimitReachedType?: string | null;
+  readonly spendControlReached?: boolean | null; // fork: see FORK.md.
   readonly primary?: CodexRateLimitWindow | null;
   readonly secondary?: CodexRateLimitWindow | null;
   readonly individualLimit?: {
@@ -133,10 +134,11 @@ export function codexRateLimitsToLimits(input: {
   };
 }
 
+// fork: allow a limit signal even without a new window. See FORK.md.
 export function codexRateLimitsToUpdate(
   snapshot: CodexRateLimitSnapshot,
   previous?: CodexRateLimitSnapshot,
-): ProviderUsageLimitsUpdate | undefined {
+): Pick<ProviderUsageLimitsReport, "windows" | "invalidateEvidence"> | undefined {
   const previousWindows = previous ? codexRateLimitsToWindows(previous) : [];
   // Token ticks repeat session-cached limits that may predate an account probe or reset.
   const windows = codexRateLimitsToWindows(snapshot).filter((window) => {
@@ -149,6 +151,10 @@ export function codexRateLimitsToUpdate(
       existing.windowDurationMins !== window.windowDurationMins
     );
   });
+  // fork: repeated windows can still carry a new spending restriction. See FORK.md.
+  if (snapshot.spendControlReached || snapshot.rateLimitReachedType) {
+    return { windows, invalidateEvidence: true };
+  }
   return windows.length > 0 ? { windows } : undefined;
 }
 
@@ -177,6 +183,10 @@ export function mergeCodexRateLimits(
     ...previous,
     ...(update.limitId !== undefined ? { limitId: update.limitId } : {}),
     ...(update.planType !== undefined ? { planType: update.planType } : {}),
+    // fork: keep spending restrictions across partial updates. See FORK.md.
+    ...(update.spendControlReached !== undefined
+      ? { spendControlReached: update.spendControlReached }
+      : {}),
     ...(update.rateLimitReachedType !== undefined
       ? { rateLimitReachedType: update.rateLimitReachedType }
       : {}),

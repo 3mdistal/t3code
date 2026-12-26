@@ -12,6 +12,8 @@ import type { ProviderMaintenanceCapabilities } from "./maintenance.ts";
 export type ProviderUsageLimitsReport = ProviderUsageLimitsUpdate & {
   readonly checkedAt: string;
   readonly authLabel?: string;
+  /** fork: limits can revoke sync access without changing any windows. See FORK.md. */
+  readonly invalidateEvidence?: true;
   /** A full reading replaces sparse windows and clears a previous probe failure. */
   readonly complete?: boolean;
   /** The user withdrew usage access: drop every window and ask for access again. */
@@ -34,7 +36,7 @@ export interface ManagedServerProvider {
   readonly streamChanges: Stream.Stream<ServerProvider>;
   /**
    * Merge windows by ID and set any authLabel; an update with no window leaves the snapshot
-   * untouched unless it sets `needsUsageAccess`.
+   * untouched unless it sets `needsUsageAccess` or revokes evidence (fork: see FORK.md).
    */
   readonly applyUsageLimits: (update: ProviderUsageLimitsReport) => Effect.Effect<void>;
   /**

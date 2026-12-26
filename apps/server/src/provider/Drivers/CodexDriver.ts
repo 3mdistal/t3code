@@ -183,6 +183,7 @@ export const CodexDriver: ProviderDriver<
     accentColor,
     environment,
     enabled,
+    usageAccess, // fork: see FORK.md.
     config,
   }) {
     if (config.setupMode === "managed")
@@ -296,14 +297,28 @@ export const CodexDriver: ProviderDriver<
       ),
     );
 
+    // fork: sync can verify only the default direct Codex home. See FORK.md.
+    const astra = yield* AstraPolicy;
+    const forkSync =
+      instanceId === "codex" &&
+      homeLayout.mode === "direct" &&
+      !config.homePath &&
+      !environment.length &&
+      usageAccess
+        ? { home: homeLayout.sharedHomePath, pin: astra ?? null, usageAccess }
+        : undefined;
     // Kick the TTL-gated manifest refresh in the background and classify with the in-memory
     // manifest, so a slow or hung fetch never delays the provider check.
     const checkProvider = modelCatalog.refreshInBackground.pipe(
       Effect.andThen(
         Effect.zipWith(
-          checkCodexProviderStatus(effectiveConfig, undefined, processEnv).pipe(
-            Effect.provideService(Scope.Scope, providerScope),
-          ),
+          checkCodexProviderStatus(
+            effectiveConfig,
+            undefined,
+            processEnv,
+            undefined,
+            forkSync, // fork: see FORK.md.
+          ).pipe(Effect.provideService(Scope.Scope, providerScope)),
           currentCatalog,
           (draft, catalog) => stampIdentity(applyCodexModelCatalog(draft, catalog)),
           { concurrent: true },
@@ -335,9 +350,7 @@ export const CodexDriver: ProviderDriver<
         ),
       checkProvider,
       checkUsageLimits,
-      ...((yield* AstraPolicy)?.instanceId === instanceId
-        ? { requireCurrentUsage: astraUsageReadable }
-        : {}), // fork: see FORK.md.
+      ...(astra?.instanceId === instanceId ? { requireCurrentUsage: astraUsageReadable } : {}), // fork: see FORK.md.
       awaitEnrichmentOnRefresh: true,
       enrichSnapshot: ({ settings, snapshot, publishSnapshot }) =>
         resolveMaintenance().pipe(

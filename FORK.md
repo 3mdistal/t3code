@@ -1920,7 +1920,8 @@ never downloads or installs an update on its own. Headless servers update with `
 ## Syncing with upstream
 
 Task Scheduler on the PC runs `node scripts/fork/sync.ts run` every Monday and Thursday at 6:00 ET. teenylilconfig
-registers the task and passes the PC's flags (`--thread-project`, `--t3`, `--usage-tool`, `--memgate`). Each run:
+registers the task and passes `--thread-project`, `--t3` and `--memgate`. The old Windows task can still pass
+`--usage-tool`. Sync ignores its value and never runs the tool. Each run works as follows.
 
 1. Fetches the clone's full history if it's shallow (`git fetch --unshallow`), then finds upstream's newest
    stable tag. If `fork/main` already sits on it, the run ends.
@@ -1934,8 +1935,8 @@ registers the task and passes the PC's flags (`--thread-project`, `--t3`, `--usa
    Upstream's stable tags never go to the fork; the release workflow reads them from upstream.
 5. If CI passes, it promotes: tags the old `fork/main` as `backup/fork-main-before-vX.Y.Z` and moves `fork/main`
    to the new stack, after the same workflow check. The release workflow then publishes `vX.Y.Z-alice.1`.
-6. On any other conflict or a CI failure, it starts **one** Claude Opus 5.5 thread at xhigh effort in Alice's
-   teenylilthoughts project, on the Claude account with the most room, once the memory gate allows. The thread
+6. On any other conflict or a CI failure, once the memory gate allows, it requests **one** thread in Alice's
+   teenylilthoughts project on `codex` with `gpt-6.3-astra`, `reasoningEffort=high` and `serviceTier=default`. The thread
    gets this file, upstream's changes since the last base with their pull requests, and the failing step, in a
    message kept under 120,000 characters: past that, the list of upstream commits is cut and a `git log` command
    gives the rest. It asks for the dedupe pass below, and for questions to go on Alice's Task Priorities board.
@@ -1945,6 +1946,29 @@ A run that throws, such as a fetch that fails, starts a thread the same way, onc
 on a later run starts none. If a thread can't start (no `--thread-project`, the memory gate held launches too long,
 or `t3 thread start` failed), the state records why and the next run tries again. `sync.ts push` marks the state
 `ci-pending` and keeps the thread that owns the sync.
+
+Both paths use [the same local checks](scripts/fork/syncAstra.ts). Pass an active project ID or its exact,
+unique absolute root. Sync resolves it read-only in `userdata/statev2.sqlite` under `T3CODE_HOME` (default
+`~/.t3`) and passes that ID and home to the CLI. The server must confirm either no
+[global override](#pin-automatic-launches-to-astra-fork) or the exact same Astra selection on `codex`.
+With no override, the explicit CLI selection takes precedence over project defaults and an unpooled
+instance keeps that selection. Missing policy evidence or a different pin holds the launch.
+The effective new-thread default must use the registered root. Sync checks project and server settings,
+then `t3.json` when inherited. It holds for implicit worktrees, ambiguous paths and Codex routing
+overrides anywhere from the project directory up to the filesystem root. It never changes these defaults.
+Sync requires an explicit, enabled `codex` instance with usage access allowed, an existing file-backed
+personal ChatGPT Plus or Pro login, no custom routing or active Codex pool, and both model options
+advertised. Other direct instances can coexist. Sync holds if automatic overflow is configured and active
+because T3 could move a held thread to another server with a different login or fallback model.
+
+Only a full Codex check that sees the catalog refresh and finishes listing it again can put current
+`forkSync` evidence in `caches/codex.json`. Cached models can still appear in the picker. The backend must confirm
+`ordinaryUsageAllowed: true` for the active account. The reading must be under five minutes old, from this
+server process and since the last settings change. Every allowance needs room and a future reset. A weekly
+primary alone is valid. Sync never redeems reset credits. It matches the original login, usage and file
+metadata without reading `auth.json`. A usage-only check or a limit notification can revoke evidence
+even if the displayed bars stay the same. After a login change or revocation, refresh the provider in T3.
+If verification fails, the state records the reason without a thread ID so the next run can retry.
 
 No agent runs when nothing conflicts. `node scripts/fork/sync.ts run --dry-run` reports what a run would do
 without pushing or starting anything.
@@ -1996,8 +2020,9 @@ could run; `node scripts/fork/ci-workflows.ts` fixes that. If `fork/main` gained
   were commented out are disabled in the repository's Actions settings.
 - Signed macOS builds have no passkey entitlements, so passkey and Touch ID sign-in to T3 Connect don't work in
   them.
-- A `t3` older than v0.1.11, which added `t3 thread start --option`, starts the conflict thread at the model's
-  default effort. The sync log says when that happens.
+- Sync holds on servers predating the cache evidence, Codex versions without affirmative included-usage
+  reporting, and CLIs without repeated `--option` support. A local snapshot cannot reserve quota or prevent
+  a change of login, server or routing after verification.
 - An account pool remembers a limited account only until the server restarts. Until fresh usage arrives, a
   restarted server may try that account again.
 - A pooled Claude account reads earlier turns with `t3_thread_read`, which Claude's read-only mode doesn't

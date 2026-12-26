@@ -1,3 +1,11 @@
+// fork: sync checks the same login file and model selection as the provider. See FORK.md.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- compare file identity at nanosecond precision with bare Node sync.ts.
+import * as NodeFSP from "node:fs/promises";
+import {
+  forkSyncBinding,
+  forkSyncSelection,
+  hasCodexOverride,
+} from "../../../../scripts/fork/codexForkSync.ts";
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
 import { pipe } from "effect/Function";
 import * as DateTime from "effect/DateTime";
@@ -27,6 +35,7 @@ import type {
   ServerProvider,
   ServerProviderState,
   ModelCapabilities,
+  ModelSelection, // fork: see FORK.md.
   ProviderOptionDescriptor,
   ServerProviderModel,
   ServerProviderSkill,
@@ -51,27 +60,18 @@ import {
   type ServerProviderDraft,
 } from "@t3tools/provider-core/server/snapshotProbe";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
-import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
 import {
-  codexRateLimitsFailureMessage,
-  codexRateLimitsToLimits,
-  type CodexRateLimitSnapshot,
-  type CodexResetCreditsSummary,
-} from "./codexUsageLimits.ts";
+  makeUnavailableUsageLimits,
+  markForkSyncUsage, // fork: see FORK.md.
+} from "@t3tools/provider-core/server/usageLimits";
+import { codexRateLimitsFailureMessage, codexRateLimitsToLimits } from "./codexUsageLimits.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import packageJson from "../../package.json" with { type: "json" };
 const isCodexAppServerSpawnError = Schema.is(CodexErrors.CodexAppServerSpawnError);
 
+// fork: keep the backend's explicit included-usage decision. See FORK.md.
 type CodexRateLimitsProbe =
-  | {
-      readonly snapshot: CodexRateLimitSnapshot;
-      readonly rateLimitsByLimitId?:
-        | Readonly<Record<string, CodexRateLimitSnapshot>>
-        | null
-        | undefined;
-      readonly resetCredits: CodexResetCreditsSummary | null | undefined;
-      readonly accountId?: string | null | undefined;
-    }
+  | CodexSchema.V2GetAccountRateLimitsResponse
   | { readonly failure: string };
 
 const CodexRoutingConfig = Schema.Struct({
@@ -159,6 +159,9 @@ export interface CodexAppServerProviderSnapshot {
   readonly account: CodexSchema.V2GetAccountResponse;
   readonly endpoint?: string | undefined;
   readonly nativeUsage?: boolean;
+  // fork: sync needs both the login location and a fresh catalog. See FORK.md.
+  readonly directHome?: string | undefined;
+  readonly catalogRefreshed?: boolean | undefined;
   readonly rateLimits?: CodexRateLimitsProbe;
   readonly version: string | undefined;
   readonly models: ReadonlyArray<ServerProviderModel> | undefined;
@@ -583,7 +586,8 @@ const requestCodexChatGptModels = Effect.fn("requestCodexChatGptModels")(functio
     requestAllCodexModels(input.client),
     input.deadlineMs,
   );
-  if (models === undefined) return undefined;
+  // fork: a missing list cannot authorize a launch. See FORK.md.
+  if (models === undefined) return { models, catalogRefreshed: false };
   const refreshed = yield* withCodexDiscoveryDeadline(
     readCodexModelsCacheFetchedAt(input.codexHome).pipe(
       Effect.repeat({
@@ -598,12 +602,19 @@ const requestCodexChatGptModels = Effect.fn("requestCodexChatGptModels")(functio
     yield* Effect.logWarning(
       "Codex did not refresh its model catalog in time; using the cached catalog.",
     );
-    return models;
+    return { models, catalogRefreshed: false }; // fork: see FORK.md.
   }
-  return (
-    (yield* withCodexDiscoveryDeadline(requestAllCodexModels(input.client), input.deadlineMs)) ??
-    models
+  // fork: sync requires a successful relist after a new cache write. See FORK.md.
+  const fresh =
+    refreshed > input.spawnedAtMs && refreshed <= DateTime.toEpochMillis(yield* DateTime.now);
+  const relisted = yield* withCodexDiscoveryDeadline(
+    requestAllCodexModels(input.client),
+    input.deadlineMs,
   );
+  return {
+    models: relisted ?? models,
+    catalogRefreshed: fresh && relisted !== undefined,
+  };
 });
 
 /** Set originator at spawn; the pre-initialize refresh otherwise overwrites shared cache with plain-CLI models. */
@@ -714,15 +725,10 @@ const readCodexRateLimits = (
   deadlineMs: number,
 ) =>
   withCodexDiscoveryDeadline(client.request("account/rateLimits/read", null), deadlineMs).pipe(
-    Effect.map((response): CodexRateLimitsProbe =>
-      response
-        ? {
-            snapshot: response.rateLimits,
-            rateLimitsByLimitId: response.rateLimitsByLimitId,
-            resetCredits: response.rateLimitResetCredits,
-            accountId: response.accountId,
-          }
-        : { failure: "Codex did not answer the usage request." },
+    // fork: keep the full response until the subscription check. See FORK.md.
+    Effect.map(
+      (response): CodexRateLimitsProbe =>
+        response ?? { failure: "Codex did not answer the usage request." },
     ),
     Effect.catch((error) =>
       Effect.logDebug("Codex rate-limit read failed.", { cause: error }).pipe(
@@ -776,8 +782,8 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
 
   // Optional discovery must finish before the outer timeout can discard the account result.
   const deadlineMs = spawnedAtMs + input.probeTimeoutMs - CODEX_DISCOVERY_MARGIN_MS;
-  // fork: `skills` replaces `skillsResponse`, marked within the deadline below. See FORK.md.
-  const [skills, models, { config, nativeUsage, rateLimits }] = yield* Effect.all(
+  // fork: check skill visibility and catalog freshness within the same deadline. See FORK.md.
+  const [skills, catalog, { config, nativeUsage, rateLimits }] = yield* Effect.all(
     [
       withCodexDiscoveryDeadline(
         client.request("skills/list", { cwds: [input.cwd] }),
@@ -801,7 +807,10 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
             spawnedAtMs,
             deadlineMs,
           })
-        : withCodexDiscoveryDeadline(requestAllCodexModels(client), deadlineMs),
+        : // fork: non-ChatGPT catalogs never authorize sync. See FORK.md.
+          withCodexDiscoveryDeadline(requestAllCodexModels(client), deadlineMs).pipe(
+            Effect.map((models) => ({ models, catalogRefreshed: false })),
+          ),
       // The shared catalog must exclude config from the server's launch project.
       withCodexDiscoveryDeadline(
         client.request("config/read", { includeLayers: false }),
@@ -835,10 +844,22 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
   return {
     account: accountResponse,
     endpoint: config ? codexCustomEndpoint(config) : undefined,
+    // fork: only the native file-backed login can be matched by sync. See FORK.md.
+    directHome:
+      nativeUsage &&
+      config &&
+      (config.model_provider == null || config.model_provider === "openai") &&
+      config.openai_base_url == null &&
+      config.chatgpt_base_url == null &&
+      config.model_catalog_json == null &&
+      (config.forced_login_method == null || config.forced_login_method === "chatgpt") &&
+      (config.cli_auth_credentials_store ?? "file") === "file"
+        ? initialize.codexHome
+        : undefined,
     nativeUsage,
     ...(rateLimits ? { rateLimits } : {}),
     version,
-    models,
+    ...catalog, // fork: see FORK.md.
     serviceTier: config?.service_tier ?? undefined,
     daybreakEnabled: config === undefined ? undefined : cyberAccess?.daybreak === true,
     // An unread config cannot rule out an API key with the programs turned off.
@@ -1059,12 +1080,16 @@ export const probeCodexUsageLimits = Effect.fn("probeCodexUsageLimits")(function
           };
         }
         const workspaceId = rateLimits.accountId?.trim() || undefined;
-        const label = codexAccountAuthLabel(accountResponse.account, rateLimits.snapshot.planType);
+        // fork: the probe retains the original rate-limit response. See FORK.md.
+        const label = codexAccountAuthLabel(
+          accountResponse.account,
+          rateLimits.rateLimits.planType,
+        );
         return {
           usageLimits: codexRateLimitsToLimits({
-            snapshot: rateLimits.snapshot,
+            snapshot: rateLimits.rateLimits,
             rateLimitsByLimitId: rateLimits.rateLimitsByLimitId,
-            resetCredits: rateLimits.resetCredits,
+            resetCredits: rateLimits.rateLimitResetCredits,
             checkedAt,
           }),
           auth: {
@@ -1165,9 +1190,10 @@ function accountProbeStatus(
   readonly auth: ServerProvider["auth"];
   readonly message?: string;
 } {
+  // fork: the plan comes from the unmodified Codex response. See FORK.md.
   const authLabel = codexAccountAuthLabel(
     account.account,
-    rateLimits && "snapshot" in rateLimits ? rateLimits.snapshot.planType : undefined,
+    rateLimits && "rateLimits" in rateLimits ? rateLimits.rateLimits.planType : undefined,
   );
   const authEmail = codexAccountEmail(account.account);
   const workspaceId =
@@ -1197,6 +1223,54 @@ function accountProbeStatus(
   return { status: "ready", auth };
 }
 
+// fork: check raw allowances before conversion clamps percentages or fills in durations. See FORK.md.
+function includedQuota(snapshot: CodexAppServerProviderSnapshot, checkedAt: string) {
+  const account = snapshot.account.account;
+  const read = snapshot.rateLimits;
+  if (
+    !snapshot.nativeUsage ||
+    !snapshot.account.requiresOpenaiAuth ||
+    account?.type !== "chatgpt" ||
+    !account.email?.trim() ||
+    !["plus", "pro", "prolite", "promax"].includes(account.planType) ||
+    !read ||
+    "failure" in read ||
+    read.ordinaryUsageAllowed !== true ||
+    !read.accountId?.trim()
+  )
+    return false;
+  const limits = read.rateLimitsByLimitId?.codex ?? read.rateLimits;
+  const { primary, secondary, individualLimit } = limits;
+  const future = (time: number | null | undefined) =>
+    typeof time === "number" && time * 1000 > Date.parse(checkedAt);
+  return (
+    // The single-bucket view and its Codex entry must agree. An unknown alias might
+    // also meter Astra, so only skip buckets explicitly naming a different model.
+    Equal.equals(limits, read.rateLimits) &&
+    limits.planType === account.planType &&
+    (limits.limitId == null || limits.limitId === "codex") &&
+    !Object.entries(read.rateLimitsByLimitId ?? {}).some(
+      ([id, bucket]) =>
+        id !== "codex" &&
+        (!bucket.normalModelSlug || bucket.normalModelSlug === forkSyncSelection.model),
+    ) &&
+    !limits.rateLimitReachedType &&
+    !limits.spendControlReached &&
+    !limits.credits?.hasCredits &&
+    !limits.credits?.unlimited &&
+    (primary?.windowDurationMins === 10080 ||
+      (primary?.windowDurationMins === 300 && secondary != null)) &&
+    (secondary == null || secondary.windowDurationMins === 10080) &&
+    [primary, secondary].every(
+      (w) => w == null || (w.usedPercent >= 0 && w.usedPercent < 100 && future(w.resetsAt)),
+    ) &&
+    (individualLimit == null ||
+      (individualLimit.remainingPercent > 0 &&
+        individualLimit.remainingPercent <= 100 &&
+        future(individualLimit.resetsAt)))
+  );
+}
+
 export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(function* (
   codexSettings: CodexSettings,
   probe: (input: {
@@ -1215,6 +1289,13 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
   > = probeCodexAppServerProvider,
   environment?: NodeJS.ProcessEnv,
   managedAuth?: ServerProvider["auth"],
+  // fork: only the direct driver can supply the server's sync policy. See FORK.md.
+  forkSync?: {
+    readonly home: string;
+    // null means the driver observed no override. Missing context never authorizes a launch.
+    readonly pin: ModelSelection | null;
+    readonly usageAccess: Effect.Effect<boolean>;
+  },
 ): Effect.fn.Return<
   ServerProviderDraft,
   ServerSettingsError,
@@ -1246,6 +1327,20 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     CODEX_AUTH_PROBE_TIMEOUT_MS,
     resolvedEnvironment,
   );
+  // fork: sample before discovery so a login refresh invalidates the reading. See FORK.md.
+  const path = yield* Path.Path;
+  const credential =
+    forkSync &&
+    (forkSync.pin === null || Equal.equals(forkSync.pin, forkSyncSelection)) &&
+    !managedAuth &&
+    !hasCodexOverride(resolvedEnvironment) &&
+    (yield* forkSync.usageAccess)
+      ? yield* Effect.promise(() =>
+          NodeFSP.lstat(path.join(forkSync.home, "auth.json"), { bigint: true }).catch(
+            () => undefined,
+          ),
+        )
+      : undefined;
   const probeResult = yield* probe({
     probeTimeoutMs,
     binaryPath: codexSettings.binaryPath,
@@ -1335,11 +1430,46 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
             ...(snapshot.rateLimits ? { message: snapshot.rateLimits.failure } : {}),
           })
         : codexRateLimitsToLimits({
-            snapshot: snapshot.rateLimits.snapshot,
+            // fork: the probe retains the original response for sync. See FORK.md.
+            snapshot: snapshot.rateLimits.rateLimits,
             rateLimitsByLimitId: snapshot.rateLimits.rateLimitsByLimitId,
-            resetCredits: snapshot.rateLimits.resetCredits,
+            resetCredits: snapshot.rateLimits.rateLimitResetCredits,
             checkedAt,
           });
+
+  // fork: tie this allowance to the exact login and Astra options verified together. See FORK.md.
+  if (
+    forkSync &&
+    credential?.isFile() &&
+    credential.size > 0n &&
+    snapshot.directHome === forkSync.home &&
+    snapshot.catalogRefreshed === true &&
+    codexSettings.binaryPath === "codex" &&
+    !codexSettings.launchArgs &&
+    !codexSettings.shadowHomePath &&
+    !codexSettings.customModels.length &&
+    snapshot.models?.some(
+      (model) =>
+        model.slug === forkSyncSelection.model &&
+        !model.isCustom &&
+        forkSyncSelection.options.every(({ id, value }) =>
+          model.capabilities?.optionDescriptors?.some(
+            (option) =>
+              option.id === id &&
+              option.type === "select" &&
+              option.options.some((choice) => choice.id === value),
+          ),
+        ),
+    ) &&
+    includedQuota(snapshot, checkedAt)
+  ) {
+    const pin = forkSync.pin === null ? null : forkSyncSelection.instanceId;
+    markForkSyncUsage(
+      usageLimits,
+      forkSyncBinding(credential, forkSync.home, process.pid, accountStatus.auth, usageLimits, pin),
+      pin,
+    );
+  }
 
   return buildServerProvider({
     presentation: CODEX_PRESENTATION,

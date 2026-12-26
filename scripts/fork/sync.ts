@@ -4,12 +4,12 @@
 // Node built-ins only, so it runs from a checkout without an install.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeUtil from "node:util";
 
 import { RUNNING_WORKFLOWS, isInertWorkflow, regenerateWorkflows } from "./ci-workflows.ts";
+import { astraLaunch } from "./syncAstra.ts";
 import {
   FORK_MAIN_BRANCH,
   FORK_REPOSITORY,
@@ -20,8 +20,6 @@ import {
 } from "./versions.ts";
 
 const UPSTREAM_REPOSITORY = "pingdotgg/t3code";
-const CONFLICT_MODEL = "claude-opus-5-5";
-const CONFLICT_MODEL_OPTIONS = ["effort=xhigh", "fastMode=false"];
 
 const CI_APPEAR_TIMEOUT_MS = 15 * 60_000;
 const CI_FINISH_TIMEOUT_MS = 4 * 60 * 60_000;
@@ -38,7 +36,7 @@ export interface SyncOptions {
   readonly dryRun: boolean;
   readonly threadProject: string | undefined;
   readonly t3: string;
-  readonly usageTool: string | undefined;
+  readonly launchEnvironment: NodeJS.ProcessEnv;
   readonly memgate: string | undefined;
   readonly basedOn: string | undefined;
 }
@@ -62,34 +60,6 @@ interface CiRun {
   readonly status: string;
   readonly conclusion: string;
   readonly url: string;
-}
-
-/**
- * The Claude account with the most room, from claude-usage.cjs output: one
- * `<provider instance id> <JSON usage windows>` line per account. Accounts the
- * tool could not read are skipped.
- */
-export function pickClaudeAccount(usageOutput: string): string | undefined {
-  let best: { readonly id: string; readonly load: number } | undefined;
-  for (const line of usageOutput.split(/\r?\n/)) {
-    const match = /^(\S+) (\{.*\})$/.exec(line.trim());
-    if (!match) continue;
-    let windows: Record<string, { readonly utilization?: unknown }>;
-    try {
-      windows = JSON.parse(match[2]!);
-    } catch {
-      continue;
-    }
-    const load = Math.max(
-      ...["five_hour", "seven_day"].map((key) => {
-        const utilization = windows[key]?.utilization;
-        return typeof utilization === "number" ? utilization : 0;
-      }),
-    );
-    if (load >= 100) continue;
-    if (best === undefined || load < best.load) best = { id: match[1]!, load };
-  }
-  return best?.id;
 }
 
 /** Whether `memgate status --json` lets a launch through. Fails open like the gate's own hook. */
@@ -394,12 +364,6 @@ async function waitForMemory(options: SyncOptions): Promise<boolean> {
   }
 }
 
-function claudeAccount(options: SyncOptions): string {
-  if (options.usageTool === undefined) return "claudeAgent";
-  const usage = command(process.execPath, [options.usageTool]);
-  return pickClaudeAccount(usage.stdout) ?? "claudeAgent";
-}
-
 async function startConflictThread(
   options: SyncOptions,
   input: {
@@ -454,26 +418,28 @@ async function startThread(
     return failed("The memory gate held launches for too long; the next run starts the thread.");
   }
 
-  const provider = claudeAccount(options);
-  // An installed t3 older than the fork's --option flag starts the thread at
-  // the model's default effort instead.
   const help = command(options.t3, ["thread", "start", "--help"]);
-  const supportsOptions = help.stdout.includes("--option");
+  const helpText = NodeUtil.stripVTControlCharacters(help.stdout);
+  const optionHelp = helpText
+    .split(/\r?\n(?=\s*--[\w-]+\s+\w+)/)
+    .find((entry) => /^\s*--option\s+string\b/.test(entry));
+  const flags = new Set(
+    Array.from(helpText.matchAll(/^\s*(--[\w-]+)\s+string\b/gm), (match) => match[1]),
+  );
+  if (
+    help.status !== 0 ||
+    !["--base-dir", "--title", "--provider", "--model", "--option"].every((flag) =>
+      flags.has(flag),
+    ) ||
+    !/\bRepeat\s+for\s+more\./.test(optionHelp ?? "")
+  ) {
+    return failed("Cannot verify t3 thread start supports the required Astra flags.");
+  }
+  const launch = astraLaunch(options.threadProject, options.launchEnvironment);
+  if (launch.failure !== undefined) return failed(launch.failure);
   const started = command(
     options.t3,
-    [
-      "thread",
-      "start",
-      options.threadProject,
-      "-",
-      "--title",
-      input.title,
-      "--provider",
-      provider,
-      "--model",
-      CONFLICT_MODEL,
-      ...(supportsOptions ? CONFLICT_MODEL_OPTIONS.flatMap((option) => ["--option", option]) : []),
-    ],
+    ["thread", "start", ...launch.args, "--title", input.title],
     message,
   );
   const threadId = started.stdout.trim();
@@ -483,9 +449,7 @@ async function startThread(
     );
   }
   writeState(options, { ...state, threadId });
-  log(
-    `Started thread ${threadId} on ${provider}${supportsOptions ? "" : " at the default effort (this t3 has no --option)"}.`,
-  );
+  log(`Started thread ${threadId} on codex with Astra High/Standard.`);
 }
 
 /** What `run` has worked out so far, for the thread a failure starts. */
@@ -835,9 +799,9 @@ const USAGE = `Usage:
 Flags:
   --clone <path>           Fork clone with origin and upstream remotes. Defaults to this checkout's.
   --work-dir <path>        Scratch worktrees and state. Defaults to <clone>-sync beside the clone.
-  --thread-project <id>    T3 project for the conflict thread. Without it, no thread starts.
+  --thread-project <id>    T3 project ID or exact absolute project root. Without it, no thread starts.
   --t3 <command>           t3 CLI. Defaults to t3.
-  --usage-tool <path>      claude-usage.cjs, to pick the Claude account with the most room.
+  --usage-tool <path>      Ignored for compatibility with the scheduled task.
   --memgate <command>      memgate CLI; a launch waits while it holds launches.`;
 
 function mainCloneOf(path: string): string {
@@ -868,7 +832,7 @@ async function main(argv: ReadonlyArray<string>): Promise<void> {
     dryRun: values["dry-run"],
     threadProject: values["thread-project"],
     t3: values.t3,
-    usageTool: values["usage-tool"]?.replace(/^~(?=$|[\\/])/, NodeOS.homedir()),
+    launchEnvironment: process.env,
     memgate: values.memgate,
     basedOn: values["based-on"],
   };
