@@ -53,7 +53,7 @@ export function SidebarSortMenu(props: {
       >
         <ArrowDownUpIcon className="size-4" />
       </MenuTrigger>
-      <MenuPopup align="start" className="w-64">
+      <MenuPopup align="start" className="w-80 sm:w-72">
         <MenuRadioGroup
           value={view.sort}
           onValueChange={(next) =>
@@ -66,7 +66,7 @@ export function SidebarSortMenu(props: {
           {SIDEBAR_THREAD_SORTS.map((sort) => (
             <MenuRadioItem key={sort} value={sort}>
               <span className="flex min-w-0 items-center gap-2">
-                <span className="min-w-0 flex-1 truncate">{sortLabels[sort]}</span>
+                <span className="min-w-0 flex-1 whitespace-normal">{sortLabels[sort]}</span>
                 <MenuRadioItemIndicator />
               </span>
             </MenuRadioItem>
