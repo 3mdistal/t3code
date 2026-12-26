@@ -51,28 +51,14 @@ export const SIDEBAR_PR_FILTER_LABELS: Record<SidebarPrFilter, string> = {
 
 export const SIDEBAR_THREAD_SORTS = [
   "latest-message",
-  "needs-me",
   "last-activity",
   "newest",
+  "needs-me",
 ] as const;
 export type SidebarThreadSort = (typeof SIDEBAR_THREAD_SORTS)[number];
 
-export const SIDEBAR_THREAD_SORT_LABELS: Record<SidebarThreadSort, string> = {
-  "latest-message": "My latest message",
-  "needs-me": "Needs me first",
-  "last-activity": "Last activity",
-  newest: "Newest first",
-};
-
 export const SIDEBAR_GROUPINGS = ["project", "tag", "status", "none"] as const;
 export type SidebarGrouping = (typeof SIDEBAR_GROUPINGS)[number];
-
-export const SIDEBAR_GROUPING_LABELS: Record<SidebarGrouping, string> = {
-  project: "Project",
-  tag: "Tag",
-  status: "Status",
-  none: "None",
-};
 
 const sidebarViewFields = {
   tags: Schema.Array(Schema.String),
@@ -309,7 +295,7 @@ function lastActivityMs(thread: SortableThread): number {
   );
 }
 
-/** Orders folder threads. "My latest message" is the order folders had before this menu. */
+/** Orders folder threads. "My last message" is the order folders had before this menu. */
 export function sortSidebarViewThreads<T extends SortableThread>(
   threads: readonly T[],
   sort: SidebarThreadSort,

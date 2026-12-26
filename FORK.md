@@ -577,9 +577,12 @@ With the boring sidebar on (Labs, "Boring sidebar (group by project)"), the head
 buttons. Filter picks projects, tags, statuses, pull requests (open, merged, closed, no PR), pinned or not, and the
 machine, shown when there is more than one. A thread matches any pick within a kind, and each kind of filter applies
 on top of the others; a thread with several pull requests matches if any of them does. A badge on the button counts
-what is on, the menu's search finds any option, and Clear filters turns them all off. A picked tag no thread has now, or a picked machine since removed, stays in the menu so it can be unticked. Sort picks the
-thread order (my latest message, needs me first, last activity, newest first) and the grouping (project, tag,
-status or none). Reverse order flips the whole active thread order, including ties, for any of the four sorts.
+what is on, the menu's search finds any option, and Clear filters turns them all off. A picked tag no thread has now,
+or a picked machine since removed, stays in the menu so it can be unticked.
+
+Sort by picks my last message, last activity, date created or needs me.
+The arrow beside it flips the active thread order, including ties. Hover or focus the arrow to see which end
+comes first. Group by picks project, tag, status or none.
 The optional `reverseSort` field in the saved view defaults to off. Pinned rows and separate shelves keep their order.
 Project folders follow the sort by their top thread, pinned folders first and archived ones last,
 unless the user has set a manual project order. Filters never change the sort or the grouping.

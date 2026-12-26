@@ -1,109 +1,140 @@
 // fork: sidebar filter and sort, see FORK.md.
-import { T, useGT } from "gt-react";
-import { ArrowDownUpIcon } from "lucide-react";
-
+import { useGT } from "gt-react";
 import {
-  Menu,
-  MenuCheckboxItem,
-  MenuGroupLabel,
-  MenuPopup,
-  MenuRadioGroup,
-  MenuRadioItem,
-  MenuRadioItemIndicator,
-  MenuSeparator,
-  MenuTrigger,
-} from "../ui/menu";
+  ArrowDownUpIcon,
+  ArrowDownWideNarrowIcon,
+  ArrowUpNarrowWideIcon,
+  LayersIcon,
+} from "lucide-react";
+
+import { Button } from "../ui/button";
+import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { SidebarHeaderIconButton } from "./SidebarThreadHeader";
 import {
-  SIDEBAR_GROUPING_LABELS,
   SIDEBAR_GROUPINGS,
-  SIDEBAR_THREAD_SORT_LABELS,
   SIDEBAR_THREAD_SORTS,
   type SidebarGrouping,
   type SidebarThreadSort,
   type SidebarView,
 } from "./sidebarView";
 
-/** Thread order and folder grouping for the boring sidebar. Filters never change these. */
+function ViewSelect<Value extends string>(props: {
+  label: string;
+  value: Value;
+  options: readonly Value[];
+  labels: Record<Value, string>;
+  onChange: (value: Value) => void;
+}) {
+  return (
+    <Select<Value>
+      value={props.value}
+      onValueChange={(value) => {
+        if (value !== null) props.onChange(value);
+      }}
+    >
+      <SelectTrigger size="compact" aria-label={props.label}>
+        <SelectValue>{props.labels[props.value]}</SelectValue>
+      </SelectTrigger>
+      <SelectPopup alignItemWithTrigger={false}>
+        {props.options.map((option) => (
+          <SelectItem key={option} value={option}>
+            {props.labels[option]}
+          </SelectItem>
+        ))}
+      </SelectPopup>
+    </Select>
+  );
+}
+
 export function SidebarSortMenu(props: {
   readonly view: SidebarView;
   readonly onViewChange: (update: (view: SidebarView) => SidebarView) => void;
-  // Set when project folders keep the user's manual project order instead of following the sort.
   readonly folderOrderNote: string | null;
 }) {
   const { view, onViewChange } = props;
   const gt = useGT();
-  const sortLabels: Record<SidebarThreadSort, string> = view.reverseSort
-    ? {
-        "latest-message": gt`My latest message (oldest first)`,
-        "needs-me": gt`Needs me last`,
-        "last-activity": gt`Last activity (oldest first)`,
-        newest: gt`Oldest first`,
-      }
-    : SIDEBAR_THREAD_SORT_LABELS;
+  const sortLabels: Record<SidebarThreadSort, string> = {
+    "latest-message": gt`My last message`,
+    "last-activity": gt`Last activity`,
+    newest: gt`Date created`,
+    "needs-me": gt`Needs me`,
+  };
+  const groupLabels: Record<SidebarGrouping, string> = {
+    project: gt`Project`,
+    tag: gt`Tag`,
+    status: gt`Status`,
+    none: gt`None`,
+  };
+  const sortBy = gt`Sort by`;
+  const groupBy = gt`Group by`;
+  const priority = view.sort === "needs-me";
+  const forward = priority ? gt`Needs me first` : gt`Newest first`;
+  const backward = priority ? gt`Needs me last` : gt`Oldest first`;
+  const order = view.reverseSort ? backward : forward;
+  const next = view.reverseSort ? forward : backward;
+  const directionLabel = gt`${{ order }}. Switch to ${{ next }}`;
+  const DirectionIcon = view.reverseSort ? ArrowUpNarrowWideIcon : ArrowDownWideNarrowIcon;
+
   return (
-    <Menu>
-      <MenuTrigger
+    <Popover>
+      <PopoverTrigger
         render={
           <SidebarHeaderIconButton
-            label={gt`Sort threads: ${{ sort: sortLabels[view.sort] }}, grouped by ${{ grouping: SIDEBAR_GROUPING_LABELS[view.groupBy].toLocaleLowerCase() }}`}
+            label={gt`Sort threads: ${{ sort: sortLabels[view.sort] }}, ${{ order }}, grouped by ${{ grouping: groupLabels[view.groupBy] }}`}
             data-testid="sidebar-sort-button"
           />
         }
       >
         <ArrowDownUpIcon className="size-4" />
-      </MenuTrigger>
-      <MenuPopup align="start" className="w-80 sm:w-72">
-        <MenuRadioGroup
-          value={view.sort}
-          onValueChange={(next) =>
-            onViewChange((current) => ({ ...current, sort: next as SidebarThreadSort }))
-          }
-        >
-          <MenuGroupLabel>
-            <T>Sort threads by</T>
-          </MenuGroupLabel>
-          {SIDEBAR_THREAD_SORTS.map((sort) => (
-            <MenuRadioItem key={sort} value={sort}>
-              <span className="flex min-w-0 items-center gap-2">
-                <span className="min-w-0 flex-1 whitespace-normal">{sortLabels[sort]}</span>
-                <MenuRadioItemIndicator />
-              </span>
-            </MenuRadioItem>
-          ))}
-        </MenuRadioGroup>
-        <MenuCheckboxItem
-          variant="switch"
-          checked={view.reverseSort ?? false}
-          onCheckedChange={(reverseSort) =>
-            onViewChange((current) => ({ ...current, reverseSort }))
-          }
-        >
-          <T>Reverse order</T>
-        </MenuCheckboxItem>
-        <MenuSeparator />
-        <MenuRadioGroup
-          value={view.groupBy}
-          onValueChange={(next) =>
-            onViewChange((current) => ({ ...current, groupBy: next as SidebarGrouping }))
-          }
-        >
-          <MenuGroupLabel>
-            <T>Group by</T>
-          </MenuGroupLabel>
-          {SIDEBAR_GROUPINGS.map((grouping) => (
-            <MenuRadioItem key={grouping} value={grouping}>
-              <span className="flex min-w-0 items-center gap-2">
-                <span className="min-w-0 flex-1 truncate">{SIDEBAR_GROUPING_LABELS[grouping]}</span>
-                <MenuRadioItemIndicator />
-              </span>
-            </MenuRadioItem>
-          ))}
-          {view.groupBy === "project" && props.folderOrderNote !== null ? (
-            <p className="px-2 pb-1 text-xs text-muted-foreground">{props.folderOrderNote}</p>
-          ) : null}
-        </MenuRadioGroup>
-      </MenuPopup>
-    </Menu>
+      </PopoverTrigger>
+      <PopoverPopup align="start" width="md" padding="compact" aria-label={gt`Thread display`}>
+        <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-2 py-1 text-xs">
+          <span className="flex items-center gap-2 text-muted-foreground">
+            <ArrowDownUpIcon aria-hidden className="size-3.5 max-[350px]:hidden" />
+            {sortBy}
+          </span>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <ViewSelect
+              label={sortBy}
+              value={view.sort}
+              options={SIDEBAR_THREAD_SORTS}
+              labels={sortLabels}
+              onChange={(sort) => onViewChange((current) => ({ ...current, sort }))}
+            />
+            <SharedTooltipTrigger
+              label={directionLabel}
+              render={
+                <Button
+                  variant="outline"
+                  size="icon-sm"
+                  aria-label={directionLabel}
+                  onClick={() =>
+                    onViewChange((current) => ({ ...current, reverseSort: !current.reverseSort }))
+                  }
+                />
+              }
+            >
+              <DirectionIcon aria-hidden />
+            </SharedTooltipTrigger>
+          </div>
+          <span className="flex items-center gap-2 text-muted-foreground">
+            <LayersIcon aria-hidden className="size-3.5 max-[350px]:hidden" />
+            {groupBy}
+          </span>
+          <ViewSelect
+            label={groupBy}
+            value={view.groupBy}
+            options={SIDEBAR_GROUPINGS}
+            labels={groupLabels}
+            onChange={(groupBy) => onViewChange((current) => ({ ...current, groupBy }))}
+          />
+        </div>
+        {view.groupBy === "project" && props.folderOrderNote !== null ? (
+          <p className="py-1 text-xs text-muted-foreground">{props.folderOrderNote}</p>
+        ) : null}
+      </PopoverPopup>
+    </Popover>
   );
 }
