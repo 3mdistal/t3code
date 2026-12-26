@@ -4,6 +4,7 @@ import { ArrowDownUpIcon } from "lucide-react";
 
 import {
   Menu,
+  MenuCheckboxItem,
   MenuGroupLabel,
   MenuPopup,
   MenuRadioGroup,
@@ -32,12 +33,20 @@ export function SidebarSortMenu(props: {
 }) {
   const { view, onViewChange } = props;
   const gt = useGT();
+  const sortLabels: Record<SidebarThreadSort, string> = view.reverseSort
+    ? {
+        "latest-message": gt`My latest message (oldest first)`,
+        "needs-me": gt`Needs me last`,
+        "last-activity": gt`Last activity (oldest first)`,
+        newest: gt`Oldest first`,
+      }
+    : SIDEBAR_THREAD_SORT_LABELS;
   return (
     <Menu>
       <MenuTrigger
         render={
           <SidebarHeaderIconButton
-            label={gt`Sort threads: ${{ sort: SIDEBAR_THREAD_SORT_LABELS[view.sort] }}, grouped by ${{ grouping: SIDEBAR_GROUPING_LABELS[view.groupBy].toLocaleLowerCase() }}`}
+            label={gt`Sort threads: ${{ sort: sortLabels[view.sort] }}, grouped by ${{ grouping: SIDEBAR_GROUPING_LABELS[view.groupBy].toLocaleLowerCase() }}`}
             data-testid="sidebar-sort-button"
           />
         }
@@ -57,12 +66,19 @@ export function SidebarSortMenu(props: {
           {SIDEBAR_THREAD_SORTS.map((sort) => (
             <MenuRadioItem key={sort} value={sort}>
               <span className="flex min-w-0 items-center gap-2">
-                <span className="min-w-0 flex-1 truncate">{SIDEBAR_THREAD_SORT_LABELS[sort]}</span>
+                <span className="min-w-0 flex-1 truncate">{sortLabels[sort]}</span>
                 <MenuRadioItemIndicator />
               </span>
             </MenuRadioItem>
           ))}
         </MenuRadioGroup>
+        <MenuCheckboxItem
+          variant="switch"
+          checked={view.reverseSort ?? false}
+          onCheckedChange={(reverseSort) => onViewChange((current) => ({ ...current, reverseSort }))}
+        >
+          <T>Reverse order</T>
+        </MenuCheckboxItem>
         <MenuSeparator />
         <MenuRadioGroup
           value={view.groupBy}

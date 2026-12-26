@@ -579,7 +579,9 @@ machine, shown when there is more than one. A thread matches any pick within a k
 on top of the others; a thread with several pull requests matches if any of them does. A badge on the button counts
 what is on, the menu's search finds any option, and Clear filters turns them all off. A picked tag no thread has now, or a picked machine since removed, stays in the menu so it can be unticked. Sort picks the
 thread order (my latest message, needs me first, last activity, newest first) and the grouping (project, tag,
-status or none). Project folders follow the sort by their top thread, pinned folders first and archived ones last,
+status or none). Reverse order flips the whole active thread order, including ties, for any of the four sorts.
+The optional `reverseSort` field in the saved view defaults to off. Pinned rows and separate shelves keep their order.
+Project folders follow the sort by their top thread, pinned folders first and archived ones last,
 unless the user has set a manual project order. Filters never change the sort or the grouping.
 
 - Stock compatibility: the view lives in browser storage under `t3code:sidebar-view:v2`, and picked projects stay
