@@ -33,6 +33,11 @@ import * as Semaphore from "effect/Semaphore";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
+// fork: sync evidence is local to the original usage object. See FORK.md.
+import {
+  forkSyncEvidence,
+  withoutForkSyncEvidence,
+} from "@t3tools/provider-core/server/usageLimits";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as ModelManifest from "./ModelManifest.ts";
 import { applyProviderCompatibility } from "./providerCompatibility.ts";
@@ -660,26 +665,39 @@ export const layer = Layer.effect(
     );
     const syncSemaphore = yield* Semaphore.make(1);
 
-    const persistProvider = Effect.fn("ProviderRegistry.persistProvider")(function* (
-      provider: ServerProvider,
-    ) {
-      const key = snapshotInstanceKey(provider);
-      const filePath = yield* resolveProviderStatusCachePath({
-        cacheDir: config.providerStatusCacheDir,
-        instanceId: key,
-      }).pipe(Effect.provideService(Path.Path, path));
-      const {
-        workspaceSnapshots: _workspaceSnapshots,
-        workspaceRescannedAt: _workspaceRescannedAt,
-        ...machineProvider
-      } = provider;
-      yield* writeProviderStatusCache({ filePath, provider: machineProvider }).pipe(
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
-        Effect.provideService(Path.Path, path),
-        Effect.tapError(Effect.logError),
-        Effect.ignore,
-      );
-    });
+    // fork: serialize Codex writes so a queued check cannot undo a revocation. See FORK.md.
+    const codexCacheWrites = yield* Semaphore.make(1);
+    const persistProvider = Effect.fn("ProviderRegistry.persistProvider")(
+      function* (provider: ServerProvider) {
+        const key = snapshotInstanceKey(provider);
+        const filePath = yield* resolveProviderStatusCachePath({
+          cacheDir: config.providerStatusCacheDir,
+          instanceId: key,
+        }).pipe(Effect.provideService(Path.Path, path));
+        const {
+          workspaceSnapshots: _workspaceSnapshots,
+          workspaceRescannedAt: _workspaceRescannedAt,
+          ...machineProvider
+        } = provider;
+        if (forkSyncEvidence(provider.usageLimits)) {
+          const instance = yield* instanceRegistry.getInstance(key);
+          if (
+            !instance ||
+            (yield* instance.snapshot.getSnapshot).usageLimits !== provider.usageLimits
+          ) {
+            machineProvider.usageLimits = withoutForkSyncEvidence(provider.usageLimits);
+          }
+        }
+        yield* writeProviderStatusCache({ filePath, provider: machineProvider }).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+          Effect.tapError(Effect.logError),
+          Effect.ignore,
+        );
+      },
+      (write, provider) =>
+        provider.instanceId === "codex" ? codexCacheWrites.withPermits(1)(write) : write,
+    );
 
     const applyProviderUpdateState = Effect.fn("applyProviderUpdateState")(function* (
       provider: ServerProvider,

@@ -23,6 +23,9 @@ import * as Tracer from "effect/Tracer";
 import * as ProviderHost from "./ProviderHost.ts";
 import {
   applyUsageLimitsUpdate,
+  // fork: only an original full reading can authorize sync. See FORK.md.
+  forkSyncEvidence,
+  withoutForkSyncEvidence,
   makeUsageLimits,
   resolveUsageLimitsAfterProbe,
 } from "./usageLimits.ts";
@@ -35,6 +38,8 @@ interface ProviderSnapshotState {
   readonly usageAuthLabel: string | null | undefined;
   // fork: checkedAt dates the complete reading. Track changed ticks separately for ordering.
   readonly latestUsageTickMs?: number | undefined;
+  // fork: usage reports can supersede a full check within the same millisecond. See FORK.md.
+  readonly usageRevision: number;
   readonly checked: boolean;
   // False while an explicit refresh holds publication for its one-shot enrichment.
   readonly published: boolean;
@@ -187,6 +192,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   const snapshotStateRef = yield* Ref.make<ProviderSnapshotState>({
     snapshot: initialSnapshot,
     enrichmentGeneration: 0,
+    usageRevision: 0, // fork: see FORK.md.
     usageAuthLabel: undefined,
     checked: false,
     published: true,
@@ -363,7 +369,9 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     }
 
     // A probe without usage must not erase a report published while its I/O was in flight.
-    const usageBeforeProbe = (yield* Ref.get(snapshotStateRef)).snapshot.usageLimits;
+    // fork: capture the usage revision before the probe yields. See FORK.md.
+    const beforeProbe = yield* Ref.get(snapshotStateRef);
+    const usageBeforeProbe = beforeProbe.snapshot.usageLimits;
     const deferFailure = !input.requireCurrentUsage && options?.deferFailure === true; // fork: see FORK.md.
     const probedSnapshot = yield* input.checkProvider.pipe(
       Effect.provideService(DeferringFailedCheck, deferFailure),
@@ -377,11 +385,22 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       const { snapshot } = yield* Ref.get(snapshotStateRef);
       if (snapshot.enabled && snapshot.status === "ready") {
         yield* Ref.set(recheckPendingRef, true);
+        // fork: a deferred failure still revokes sync access immediately. See FORK.md.
+        if (forkSyncEvidence(snapshot.usageLimits)) {
+          yield* applyUsageLimits({
+            checkedAt: probedSnapshot.checkedAt,
+            windows: [],
+            invalidateEvidence: true,
+          });
+          return (yield* Ref.get(snapshotStateRef)).snapshot;
+        }
         return snapshot;
       }
     }
     const deferPublish =
       options?.deferPublish === true &&
+      // fork: never defer a revocation behind enrichment. See FORK.md.
+      !(forkSyncEvidence(usageBeforeProbe) && !forkSyncEvidence(probedSnapshot.usageLimits)) &&
       input.enrichSnapshot !== undefined &&
       probedSnapshot.enabled;
     const nextSnapshot = yield* Effect.uninterruptibleMask((restore) =>
@@ -398,13 +417,20 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
             differs(probedSnapshot.auth.email?.toLowerCase(), previous.email?.toLowerCase()) ||
             (probedSnapshot.auth.workspaceId !== undefined &&
               probedSnapshot.auth.workspaceId !== previous.workspaceId);
-          const usageLimits =
+          // fork: resolve displayed usage separately from permission to launch. See FORK.md.
+          const resolvedUsage =
             switchedAccount || unreadableUsage(probedSnapshot.usageLimits)
               ? probedSnapshot.usageLimits
               : probedSnapshot.usageLimits === undefined &&
                   state.snapshot.usageLimits !== usageBeforeProbe
                 ? state.snapshot.usageLimits
                 : afterProbe(state, probedSnapshot.usageLimits);
+          // fork: a report received during this probe wins even when the windows match. See FORK.md.
+          const usageLimits =
+            beforeProbe.usageRevision === state.usageRevision &&
+            resolvedUsage === probedSnapshot.usageLimits
+              ? resolvedUsage
+              : withoutForkSyncEvidence(resolvedUsage);
           const workspaceId =
             usageLimits === probedSnapshot.usageLimits
               ? undefined
@@ -436,6 +462,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
             { snapshot: next, generation: nextGeneration },
             {
               snapshot: next,
+              usageRevision: state.usageRevision, // fork: see FORK.md.
               latestUsageTickMs:
                 !switchedAccount && usageLimits === state.snapshot.usageLimits
                   ? state.latestUsageTickMs
@@ -484,7 +511,8 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
           tickMs < (state.latestUsageTickMs ?? Date.parse(previous?.checkedAt ?? ""))
         )
           return [null, state] as const;
-        const usageLimits = update.needsUsageAccess
+        // fork: a limit can revoke access independently of the displayed windows. See FORK.md.
+        const updated = update.needsUsageAccess
           ? previous?.needsUsageAccess
             ? previous
             : { checkedAt: update.checkedAt, windows: [], needsUsageAccess: true as const }
@@ -505,23 +533,32 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
                     checkedAt:
                       input.requireCurrentUsage && previous ? previous.checkedAt : update.checkedAt,
                   });
+        const usageLimits = update.invalidateEvidence ? withoutForkSyncEvidence(updated) : updated; // fork: see FORK.md.
         const { auth } = state.snapshot;
         const label = update.windows.length > 0 ? update.authLabel : undefined;
         const relabel =
           (label !== undefined || (complete && state.usageAuthLabel !== undefined)) &&
           label !== auth.label;
-        if (usageLimits === state.snapshot.usageLimits && !relabel) {
-          return [null, state] as const;
+        // fork: a repeated limit must also invalidate any pending full check. See FORK.md.
+        if (usageLimits === previous && !relabel) {
+          return [
+            null,
+            update.invalidateEvidence
+              ? { ...state, usageRevision: state.usageRevision + 1 }
+              : state,
+          ] as const;
         }
         const snapshot = withUsageLimits(
           relabel ? { ...state.snapshot, auth: { ...auth, label } } : state.snapshot,
           usageLimits,
         );
         return [
-          state.published ? snapshot : null,
+          // fork: publish revocations even while the first snapshot is deferred. See FORK.md.
+          state.published || forkSyncEvidence(previous) ? snapshot : null,
           {
             ...state,
             snapshot,
+            usageRevision: state.usageRevision + 1, // fork: see FORK.md.
             latestUsageTickMs:
               !input.requireCurrentUsage || complete || update.needsUsageAccess || !usageLimits
                 ? undefined
@@ -563,13 +600,17 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   )(function* (input) {
     const snapshotToPublish = yield* Ref.modify(snapshotStateRef, (state) => {
       const snapshot = withLimitedUntil(
-        state.snapshot,
+        // fork: a cooldown revokes sync access even if usage stays unchanged. See FORK.md.
+        withUsageLimits(state.snapshot, withoutForkSyncEvidence(state.snapshot.usageLimits)),
         laterLimitedUntil(state.snapshot.limitedUntil, input.until),
       );
-      // A deferred probe publishes with its enrichment, cooldown included.
+      // fork: revocations cannot wait for deferred enrichment. See FORK.md.
       return snapshot === state.snapshot
-        ? ([null, state] as const)
-        : ([state.published ? snapshot : null, { ...state, snapshot }] as const);
+        ? ([null, { ...state, usageRevision: state.usageRevision + 1 }] as const)
+        : ([
+            state.published || forkSyncEvidence(state.snapshot.usageLimits) ? snapshot : null,
+            { ...state, snapshot, usageRevision: state.usageRevision + 1 },
+          ] as const);
     });
     if (snapshotToPublish !== null) {
       yield* PubSub.publish(changesPubSub, snapshotToPublish);
@@ -608,7 +649,14 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     const { usageLimits: probed, auth: probedAuth } = unpackUsageLimitsProbe(
       yield* checkUsageLimits,
     );
-    if (probed === undefined && !input.requireCurrentUsage) return;
+    // fork: a failed usage refresh cannot leave a previous approval in force. See FORK.md.
+    if (probed === undefined && !input.requireCurrentUsage) {
+      return yield* applyUsageLimits({
+        checkedAt: before.checkedAt,
+        windows: [],
+        invalidateEvidence: true,
+      });
+    }
     const next = yield* Ref.modify(snapshotStateRef, (state) => {
       if (!state.snapshot.enabled || state.snapshot.auth.status === "unauthenticated") {
         return [null, state] as const;
@@ -623,7 +671,10 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
         probedAuth !== undefined &&
         (differs(probedAuth.email?.toLowerCase(), state.snapshot.auth.email?.toLowerCase()) ||
           differs(probedAuth.workspaceId, state.snapshot.auth.workspaceId));
-      const usageLimits = probedSwitched ? probed : afterProbe(state, probed);
+      // fork: a usage-only refresh cannot verify the model catalog. See FORK.md.
+      const usageLimits = withoutForkSyncEvidence(
+        probedSwitched ? probed : afterProbe(state, probed),
+      );
       const baseAuth = state.snapshot.auth;
       let nextAuth = baseAuth;
       if (probedSwitched && probedAuth) {
@@ -658,17 +709,21 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       const usageAuthLabel = probedSwitched
         ? undefined
         : (probedAuth?.label ?? state.usageAuthLabel);
+      // fork: unchanged values can still supersede an in-flight full check. See FORK.md.
+      const usageRevision = state.usageRevision + 1;
       if (Equal.equals(state.snapshot, snapshot) && usageAuthLabel === state.usageAuthLabel) {
-        return [null, state] as const;
+        return [null, { ...state, usageRevision }] as const;
       }
       // Enrichment still running for the previous account must not republish its auth.
       const enrichmentGeneration = state.enrichmentGeneration + (probedSwitched ? 1 : 0);
       const published = state.published || probedSwitched;
       return [
-        published ? snapshot : null,
+        // fork: publish revocations before enrichment finishes. See FORK.md.
+        published || forkSyncEvidence(state.snapshot.usageLimits) ? snapshot : null,
         {
           ...state,
           snapshot,
+          usageRevision, // fork: see FORK.md.
           usageAuthLabel,
           enrichmentGeneration,
           published,

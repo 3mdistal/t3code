@@ -11,6 +11,8 @@ import * as Schema from "effect/Schema";
 
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 
+import { forkSyncEvidence } from "@t3tools/provider-core/server/usageLimits"; // fork: see FORK.md.
+
 const decodeProviderStatusCache = Schema.decodeUnknownEffect(
   Schema.fromJsonString(ServerProviderSchema),
 );
@@ -144,6 +146,7 @@ export const writeProviderStatusCache = (input: {
   const { updateState: _updateState, ...cacheableProvider } = input.provider;
   return writeFileStringAtomically({
     filePath: input.filePath,
-    contents: `${JSON.stringify(cacheableProvider, null, 2)}\n`,
+    // fork: only the local sync runner consumes this evidence. See FORK.md.
+    contents: `${JSON.stringify({ ...cacheableProvider, forkSync: forkSyncEvidence(cacheableProvider.usageLimits) }, null, 2)}\n`,
   });
 };
