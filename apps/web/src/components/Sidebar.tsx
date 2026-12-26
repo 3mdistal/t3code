@@ -606,7 +606,7 @@ function useSidebarThreads(input: {
   const activeThreads =
     folderGroups === null
       ? partition.activeThreads
-      : sortSidebarViewThreads(partition.activeThreads, view.sort, view.needsMeRankOf);
+      : sortSidebarViewThreads(partition.activeThreads, view.sort, view.needsMeRankOf, view.reverseSort);
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
   const olderSettledShelf = useOlderSettledShelf({
     scopes: resolveOlderSettledScopes({
@@ -1562,6 +1562,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     // fork: sidebar filter and sort, see FORK.md.
     view: {
       sort: sidebarView.sort,
+      reverseSort: sidebarView.reverseSort ?? false,
       groupBy: sidebarView.groupBy,
       collapsedGroups: sidebarView.collapsedGroups,
       pickedTags: sidebarView.tags,

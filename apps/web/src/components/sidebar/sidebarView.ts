@@ -85,6 +85,7 @@ const sidebarViewFields = {
 
 const SidebarViewSchema = Schema.Struct({
   ...sidebarViewFields,
+  reverseSort: Schema.optionalKey(Schema.Boolean),
   pinned: Schema.Array(Schema.Literals(SIDEBAR_PIN_FILTERS)),
   pullRequests: Schema.Array(Schema.Literals(SIDEBAR_PR_FILTERS)),
   // Environment ids.
@@ -313,6 +314,16 @@ export function sortSidebarViewThreads<T extends SortableThread>(
   threads: readonly T[],
   sort: SidebarThreadSort,
   needsMeRankOf: (thread: T) => number,
+  reverseSort = false,
+): T[] {
+  const sorted = sortSidebarViewThreadsForward(threads, sort, needsMeRankOf);
+  return reverseSort ? sorted.reverse() : sorted;
+}
+
+function sortSidebarViewThreadsForward<T extends SortableThread>(
+  threads: readonly T[],
+  sort: SidebarThreadSort,
+  needsMeRankOf: (thread: T) => number,
 ): T[] {
   switch (sort) {
     case "latest-message":
@@ -500,6 +511,7 @@ export function sidebarViewAllowsWorkingShelf(
 /** What boring sidebar folders take from the view. */
 export interface SidebarFolderView {
   readonly sort: SidebarThreadSort;
+  readonly reverseSort: boolean;
   readonly groupBy: SidebarGrouping;
   readonly collapsedGroups: ReadonlyArray<string>;
   readonly pickedTags: ReadonlyArray<string>;
