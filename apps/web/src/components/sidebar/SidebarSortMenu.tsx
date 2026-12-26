@@ -75,7 +75,9 @@ export function SidebarSortMenu(props: {
         <MenuCheckboxItem
           variant="switch"
           checked={view.reverseSort ?? false}
-          onCheckedChange={(reverseSort) => onViewChange((current) => ({ ...current, reverseSort }))}
+          onCheckedChange={(reverseSort) =>
+            onViewChange((current) => ({ ...current, reverseSort }))
+          }
         >
           <T>Reverse order</T>
         </MenuCheckboxItem>
