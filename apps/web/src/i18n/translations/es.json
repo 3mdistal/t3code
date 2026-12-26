@@ -22113,8 +22113,12 @@
   "a39800db88f2d5c6": ["Ajustes del proyecto ", ["project"]],
   "e2d530b6975f1016": "Descartar aviso de actualización del proveedor",
   "3cef7762c22f5fb1": "Descartar hasta que cambie el estado del proveedor",
+  "0b836c836d031b1f": "My latest message (oldest first)",
+  "2726cabbee1d0d96": "Needs me last",
+  "7ba2a69aee672322": "Last activity (oldest first)",
   "4fd7122fbf5b6e4c": ["Sort threads: ", ["sort"], ", grouped by ", ["grouping"]],
   "b5571b7fb67329f3": "Sort threads by",
+  "898611ba07e1d96e": "Reverse order",
   "83738c6520ef6dcb": "Group by",
   "079c938b15263152": [
     [

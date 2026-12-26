@@ -284,7 +284,10 @@ describe("sidebar view sorting", () => {
   });
 
   it("reverses priority ties and dates without changing the input", () => {
-    const tied = [...threads, thread("also-fresh", { created: fresh.createdAt }, { status: "working" })];
+    const tied = [
+      ...threads,
+      thread("also-fresh", { created: fresh.createdAt }, { status: "working" }),
+    ];
     for (const sort of ["latest-message", "needs-me", "last-activity", "newest"] as const) {
       const forward = ids(sortSidebarViewThreads(tied, sort, rank));
       expect(ids(sortSidebarViewThreads(tied, sort, rank, true))).toEqual(forward.toReversed());
