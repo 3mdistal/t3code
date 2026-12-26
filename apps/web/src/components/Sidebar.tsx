@@ -29,7 +29,6 @@ import {
 } from "./sidebar/bulkThreadActions";
 // fork: sidebar filter and sort, see FORK.md.
 import { SidebarFilterMenu } from "./sidebar/SidebarFilterMenu";
-import { SidebarSortMenu } from "./sidebar/SidebarSortMenu";
 import { SidebarViewFolderHeader } from "./sidebar/SidebarViewFolderHeader";
 import {
   clearSidebarViewFilters,
@@ -3856,60 +3855,54 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               hasProjects={projectGroups.length > 0}
               projectScope={
                 // fork: sidebar filter and sort, see FORK.md. The boring sidebar swaps the
-                // project picker for Sort and Filter; the classic sidebar keeps it.
+                // project picker for the filter menu; the classic sidebar keeps it.
                 boringSidebarEnabled ? (
-                  <>
-                    <SidebarSortMenu
-                      view={sidebarView}
-                      onViewChange={setSidebarView}
-                      folderOrderNote={
-                        projectSortOrder === "manual"
-                          ? "Project folders keep your manual project order."
-                          : null
-                      }
-                    />
-                    <SidebarFilterMenu
-                      view={sidebarView}
-                      onViewChange={setSidebarView}
-                      projects={scopeGroups.map((project) => ({
-                        key: project.projectKey,
-                        label: project.displayName,
-                        project,
-                        count: project.memberProjectRefs.reduce(
-                          (sum, ref) =>
-                            sum +
-                            (sidebarFilterFacets.projects.get(
-                              `${ref.environmentId}:${ref.projectId}`,
-                            ) ?? 0),
-                          0,
-                        ),
-                      }))}
-                      projectKeys={projectScopeKeys}
-                      onProjectKeysChange={setProjectScopeKeys}
-                      onProjectSettings={(key, event) => {
-                        const project = scopeGroups.find((group) => group.projectKey === key);
-                        if (!project) return;
-                        event.preventDefault();
-                        openProjectSettings(project);
-                      }}
-                      onAddProject={openAddProjectCommandPalette}
-                      tags={sidebarFilterFacets.tags}
-                      statuses={sidebarFilterFacets.statuses}
-                      pinned={sidebarFilterFacets.pinned}
-                      pullRequests={sidebarFilterFacets.pullRequests}
-                      machines={environments.map((environment) => ({
-                        key: environment.environmentId,
-                        label: environment.label,
-                        machine: environmentMachineById.get(environment.environmentId) ?? "server",
-                        count: sidebarFilterFacets.machines.get(environment.environmentId) ?? 0,
-                      }))}
-                      filterCount={countSidebarViewFilters(sidebarView, projectScopeKeys.length)}
-                      onClear={() => {
-                        setProjectScopeKeys([]);
-                        setSidebarView(clearSidebarViewFilters);
-                      }}
-                    />
-                  </>
+                  <SidebarFilterMenu
+                    view={sidebarView}
+                    onViewChange={setSidebarView}
+                    folderOrderNote={
+                      projectSortOrder === "manual"
+                        ? "Project folders keep your manual project order."
+                        : null
+                    }
+                    projects={scopeGroups.map((project) => ({
+                      key: project.projectKey,
+                      label: project.displayName,
+                      project,
+                      count: project.memberProjectRefs.reduce(
+                        (sum, ref) =>
+                          sum +
+                          (sidebarFilterFacets.projects.get(
+                            `${ref.environmentId}:${ref.projectId}`,
+                          ) ?? 0),
+                        0,
+                      ),
+                    }))}
+                    projectKeys={projectScopeKeys}
+                    onProjectKeysChange={setProjectScopeKeys}
+                    onProjectSettings={(key, event) => {
+                      const project = scopeGroups.find((group) => group.projectKey === key);
+                      if (!project) return;
+                      event.preventDefault();
+                      openProjectSettings(project);
+                    }}
+                    onAddProject={openAddProjectCommandPalette}
+                    tags={sidebarFilterFacets.tags}
+                    statuses={sidebarFilterFacets.statuses}
+                    pinned={sidebarFilterFacets.pinned}
+                    pullRequests={sidebarFilterFacets.pullRequests}
+                    machines={environments.map((environment) => ({
+                      key: environment.environmentId,
+                      label: environment.label,
+                      machine: environmentMachineById.get(environment.environmentId) ?? "server",
+                      count: sidebarFilterFacets.machines.get(environment.environmentId) ?? 0,
+                    }))}
+                    filterCount={countSidebarViewFilters(sidebarView, projectScopeKeys.length)}
+                    onClear={() => {
+                      setProjectScopeKeys([]);
+                      setSidebarView(clearSidebarViewFilters);
+                    }}
+                  />
                 ) : (
                   <SidebarProjectScopeMenu
                     scopeGroups={scopeGroups}
