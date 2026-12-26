@@ -12,7 +12,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { part, plural, T, useGT } from "gt-react";
-import { type MouseEvent as ReactMouseEvent, useState } from "react";
+import { type ComponentProps, type MouseEvent as ReactMouseEvent, useRef, useState } from "react";
 
 import { cn } from "~/lib/utils";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
@@ -137,6 +137,12 @@ export function SidebarFilterMenu(props: SidebarFilterMenuProps) {
       count: 0,
     })),
   ];
+  // Closing a select can expose a filter row under the stationary pointer. Wait for
+  // movement in this menu before letting hover open a submenu over the controls.
+  const suppressHover = useRef(false);
+  const handleSubmenuOpen: ComponentProps<typeof MenuSub>["onOpenChange"] = (open, details) => {
+    if (open && suppressHover.current && details.reason === "trigger-hover") details.cancel();
+  };
   const [query, setQuery] = useState("");
   const [projectQuery, setProjectQuery] = useState("");
   const [tagQuery, setTagQuery] = useState("");
@@ -305,6 +311,7 @@ export function SidebarFilterMenu(props: SidebarFilterMenuProps) {
     <Menu
       onOpenChange={(open) => {
         if (open) return;
+        suppressHover.current = false;
         setQuery("");
         setProjectQuery("");
         setTagQuery("");
@@ -324,8 +331,19 @@ export function SidebarFilterMenu(props: SidebarFilterMenuProps) {
           </span>
         ) : null}
       </MenuTrigger>
-      <MenuPopup align="start" className="w-80">
+      <MenuPopup
+        align="start"
+        className="w-80"
+        onPointerMove={(event) => {
+          if (suppressHover.current && event.currentTarget.contains(event.target as Node)) {
+            suppressHover.current = false;
+          }
+        }}
+      >
         <SidebarSortControls
+          onSelectOpen={() => {
+            suppressHover.current = true;
+          }}
           view={view}
           onViewChange={onViewChange}
           folderOrderNote={props.folderOrderNote}
@@ -363,7 +381,7 @@ export function SidebarFilterMenu(props: SidebarFilterMenuProps) {
           )
         ) : (
           <>
-            <MenuSub>
+            <MenuSub onOpenChange={handleSubmenuOpen}>
               <MenuSubTrigger>
                 <FolderIcon aria-hidden className="size-3.5" />
                 <span className="flex-1">
@@ -389,7 +407,7 @@ export function SidebarFilterMenu(props: SidebarFilterMenuProps) {
                   .map(projectItem)}
               </MenuSubPopup>
             </MenuSub>
-            <MenuSub>
+            <MenuSub onOpenChange={handleSubmenuOpen}>
               <MenuSubTrigger>
                 <TagIcon aria-hidden className="size-3.5" />
                 <span className="flex-1">
@@ -414,7 +432,7 @@ export function SidebarFilterMenu(props: SidebarFilterMenuProps) {
                 )}
               </MenuSubPopup>
             </MenuSub>
-            <MenuSub>
+            <MenuSub onOpenChange={handleSubmenuOpen}>
               <MenuSubTrigger>
                 <CircleDotIcon aria-hidden className="size-3.5" />
                 <span className="flex-1">
@@ -430,7 +448,7 @@ export function SidebarFilterMenu(props: SidebarFilterMenuProps) {
                 )}
               </MenuSubPopup>
             </MenuSub>
-            <MenuSub>
+            <MenuSub onOpenChange={handleSubmenuOpen}>
               <MenuSubTrigger>
                 <PullRequestGlyph.pullRequest aria-hidden className="size-3.5" />
                 <span className="flex-1">
@@ -444,7 +462,7 @@ export function SidebarFilterMenu(props: SidebarFilterMenuProps) {
                 )}
               </MenuSubPopup>
             </MenuSub>
-            <MenuSub>
+            <MenuSub onOpenChange={handleSubmenuOpen}>
               <MenuSubTrigger>
                 <PinIcon aria-hidden className="size-3.5" />
                 <span className="flex-1">
@@ -455,7 +473,7 @@ export function SidebarFilterMenu(props: SidebarFilterMenuProps) {
               <MenuSubPopup className="w-56">{pinned.map(pinnedItem)}</MenuSubPopup>
             </MenuSub>
             {machines.length > 1 || view.machines.length > 0 ? (
-              <MenuSub>
+              <MenuSub onOpenChange={handleSubmenuOpen}>
                 <MenuSubTrigger>
                   <MonitorIcon aria-hidden className="size-3.5" />
                   <span className="flex-1">

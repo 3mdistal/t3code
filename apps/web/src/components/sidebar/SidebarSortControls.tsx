@@ -23,10 +23,14 @@ function ViewSelect<Value extends string>(props: {
   value: Value;
   options: readonly Value[];
   labels: Record<Value, string>;
+  onOpen: () => void;
   onChange: (value: Value) => void;
 }) {
   return (
     <Select<Value>
+      onOpenChange={(open) => {
+        if (open) props.onOpen();
+      }}
       value={props.value}
       onValueChange={(value) => {
         if (value !== null) props.onChange(value);
@@ -49,6 +53,7 @@ function ViewSelect<Value extends string>(props: {
 export function SidebarSortControls(props: {
   readonly view: SidebarView;
   readonly onViewChange: (update: (view: SidebarView) => SidebarView) => void;
+  readonly onSelectOpen: () => void;
   readonly folderOrderNote: string | null;
 }) {
   const { view, onViewChange } = props;
@@ -90,6 +95,7 @@ export function SidebarSortControls(props: {
         </span>
         <div className="flex min-w-0 items-center gap-1.5">
           <ViewSelect
+            onOpen={props.onSelectOpen}
             label={sortBy}
             value={view.sort}
             options={SIDEBAR_THREAD_SORTS}
@@ -117,6 +123,7 @@ export function SidebarSortControls(props: {
           {groupBy}
         </span>
         <ViewSelect
+          onOpen={props.onSelectOpen}
           label={groupBy}
           value={view.groupBy}
           options={SIDEBAR_GROUPINGS}
