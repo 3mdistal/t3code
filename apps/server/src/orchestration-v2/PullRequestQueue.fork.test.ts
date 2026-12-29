@@ -6,7 +6,7 @@ import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { attentionTestLayer, modelSelection } from "./testkit/DelegatedAttention.fork.testkit.ts";
 
-it.effect.each(["cleanup", "cancel", "stop"] as const)(
+it.effect.each(["cleanup", "cancel", "stop", "resume"] as const)(
   "distinguishes the cause of a queued pull request cancellation: %s",
   (cause) =>
     Effect.gen(function* () {
@@ -72,7 +72,7 @@ it.effect.each(["cleanup", "cancel", "stop"] as const)(
         ...key,
         watching: false,
       });
-      if (cause === "stop") {
+      if (cause === "stop" || cause === "resume") {
         yield* engine.dispatch({
           type: "thread.stop",
           commandId: CommandId.make("stop"),
@@ -80,11 +80,14 @@ it.effect.each(["cleanup", "cancel", "stop"] as const)(
         });
         const stopped = yield* engine.getThreadProjection(threadId);
         assert.isTrue(stopped.turnItems.some((item) => item.type === "run_interrupt_request"));
+        assert.isTrue(stopped.runs[1]?.queueHeld);
         assert.isUndefined(stopped.runs[1]?.queueCancellationReason);
       }
-      if (cause === "cleanup") {
+      const cleanup = cause === "cleanup" || cause === "resume";
+      if (cleanup) {
         const now = yield* DateTime.now;
         const sink = yield* EventSink.EventSinkV2;
+        const status = cause === "resume" ? "interrupted" : "completed";
         yield* sink.write({
           events: [
             {
@@ -93,7 +96,7 @@ it.effect.each(["cleanup", "cancel", "stop"] as const)(
               threadId,
               runId: active.id,
               occurredAt: now,
-              payload: { ...active, status: "completed", completedAt: now },
+              payload: { ...active, status, completedAt: now },
             },
           ],
         });
@@ -110,14 +113,15 @@ it.effect.each(["cleanup", "cancel", "stop"] as const)(
           runId: alert.id,
         });
       }
-      const runs = (yield* engine.getThreadProjection(threadId)).runs;
+      const { runs, turnItems } = yield* engine.getThreadProjection(threadId);
+      assert.equal(
+        turnItems.some((item) => item.type === "run_interrupt_request" && item.runId === active.id),
+        cause === "stop" || cause === "resume",
+      );
       const ended = runs.find((r) => r.id === alert.id);
       assert.isDefined(ended);
       assert.equal(ended.status, "cancelled");
       assert.isNull(ended.startedAt);
-      assert.equal(
-        ended.queueCancellationReason,
-        cause === "cleanup" ? "stale-pull-request-watch" : undefined,
-      );
+      assert.equal(ended.queueCancellationReason, cleanup ? "stale-pull-request-watch" : undefined);
     }).pipe(Effect.provide(attentionTestLayer), Effect.scoped),
 );
