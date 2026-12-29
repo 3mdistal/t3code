@@ -1396,6 +1396,7 @@ function queuedRunCancellationEvents(
   projection: Pick<OrchestrationV2ThreadProjection, "nodes" | "attempts">,
   run: OrchestrationV2Run,
   now: DateTime.Utc,
+  queueCancellationReason?: OrchestrationV2Run["queueCancellationReason"], // fork: see FORK.md.
 ): ReadonlyArray<Omit<OrchestrationV2DomainEvent, "id">> {
   const rootNode = projection.nodes.find((node) => node.id === run.rootNodeId);
   const attempt = projection.attempts.find((candidate) => candidate.id === run.activeAttemptId);
@@ -1407,7 +1408,14 @@ function queuedRunCancellationEvents(
       ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
       providerInstanceId: run.providerInstanceId,
       occurredAt: now,
-      payload: { ...run, status: "cancelled", queuePosition: null, completedAt: now },
+      // fork: an explicit cancellation must never inherit a cleanup reason. See FORK.md.
+      payload: {
+        ...run,
+        status: "cancelled",
+        queuePosition: null,
+        completedAt: now,
+        queueCancellationReason,
+      },
     },
   ];
   if (attempt !== undefined && rootNode !== undefined) {
@@ -2869,7 +2877,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         isStalePullRequestWatchWake(projection, storedQueuedRun)
       ) {
         yield* writeSystemEvents(
-          queuedRunCancellationEvents(projection, storedQueuedRun, yield* DateTime.now),
+          // fork: this is the only path that discards a superseded watch without a Stop. See FORK.md.
+          queuedRunCancellationEvents(
+            projection,
+            storedQueuedRun,
+            yield* DateTime.now,
+            "stale-pull-request-watch",
+          ),
         );
         projection = yield* readCommandProjection(threadId, recentRuns);
         storedQueuedRun = nextQueuedRun(projection);
