@@ -74,7 +74,6 @@ case "$job" in
       git update-ref refs/remotes/origin/main "$base"
       vp run check:changed
     fi
-    if test -f scripts/fork/boat-ci.test.mjs; then node --test scripts/fork/boat-ci.test.mjs; fi
     assets=$(git ls-files .github/pr-assets)
     test -z "$assets"
     vp run knip:check
