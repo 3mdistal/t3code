@@ -1793,6 +1793,211 @@ it.effect("P3: Stop now asked for again sweeps again, and stops what she started
   }).pipe(Effect.provide(layerTest)),
 );
 
+/**
+ * What each stop shows in the thread. The timeline hides the request and shows its result, and runs here never reach
+ * a provider, so each is stopped while starting.
+ */
+const interruptReasons = (threadId: ThreadId) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projection = yield* orchestrator.getThreadProjection(threadId);
+    return projection.turnItems.flatMap((item) =>
+      item.type === "run_interrupt_result" ? [item.message] : [],
+    );
+  });
+
+const STREAK_LOG = "resource-limits.outside-stop-streak";
+
+/** A thread whose agent turn runs again after each Stop now, as if Alice chose Resume once the sweep was over. */
+const stoppedAgain = Effect.fnUntraced(function* (threadId: ThreadId) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const governor = yield* makeGovernor;
+  const resumes = yield* Ref.make(0);
+  yield* createThread(threadId);
+  yield* send(threadId, "agent work", agent);
+  /** Past the last sweep, starts the thread again, presses Stop now with `press`, and returns what was logged. */
+  const stopAgain = Effect.fnUntraced(function* <E, R>(press: Effect.Effect<unknown, E, R>) {
+    yield* TestClock.adjust(TIMING.stopSweepMs + 10_000);
+    if ((yield* runs(threadId)).at(-1) === "queued:held") {
+      const count = yield* Ref.updateAndGet(resumes, (value) => value + 1);
+      yield* orchestrator.dispatch({
+        type: "queue.resume",
+        commandId: CommandId.make(`resume:${threadId}:${count}`),
+        threadId,
+      });
+    }
+    yield* press;
+    return yield* logged(governor.followPause);
+  });
+  return { governor, stopAgain };
+});
+
+it.effect(
+  "P8: Stop now pressed again and again from outside says so, once per thread per pause",
+  () =>
+    Effect.gen(function* () {
+      const worker = ThreadId.make("thread:p8:worker");
+      const fresh = ThreadId.make("thread:p8:fresh");
+      const { governor, stopAgain } = yield* stoppedAgain(worker);
+      yield* createThread(fresh);
+      const fromOutside = writePause("stop");
+
+      // Two aren't a streak, however often the same one is read.
+      const logs = [
+        ...(yield* stopAgain(fromOutside)),
+        ...(yield* stopAgain(Effect.void)),
+        ...(yield* stopAgain(fromOutside)),
+      ];
+      assert.deepEqual(yield* interruptReasons(worker), [
+        "All agents were stopped.",
+        "All agents were stopped.",
+      ]);
+
+      logs.push(...(yield* stopAgain(fromOutside)));
+      const third = (yield* interruptReasons(worker)).at(-1) ?? "";
+      assert.match(
+        third,
+        /^All agents were stopped\. Stop now has been pressed 3 times in the last 5 minutes by something outside T3/,
+      );
+      assert.include(third, "most recently at");
+      // A thread the streak holds is told too, in its hold notice.
+      yield* send(fresh, "agent work", agent);
+      const [held] = yield* notices(fresh);
+      assert.include(held, "because all agents were paused");
+      assert.include(held, "Stop now has been pressed 3 times");
+
+      // Once per thread per pause.
+      logs.push(...(yield* stopAgain(fromOutside)));
+      assert.equal((yield* interruptReasons(worker)).at(-1), "All agents were stopped.");
+
+      // Resuming ends the pause, so the next one says it again, with the streak still counting.
+      yield* removePause;
+      yield* governor.followPause;
+      logs.push(...(yield* stopAgain(fromOutside)));
+      assert.include((yield* interruptReasons(worker)).at(-1), "pressed 5 times");
+      assert.lengthOf(
+        logs.filter((name) => name === STREAK_LOG),
+        1,
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("P8: T3's own `stop all`, however often, isn't counted as outside", () =>
+  Effect.gen(function* () {
+    const worker = ThreadId.make("thread:p8:own-worker");
+    const orders = ThreadId.make("thread:p8:orders");
+    const fresh = ThreadId.make("thread:p8:own-fresh");
+    const { stopAgain } = yield* stoppedAgain(worker);
+    yield* Effect.forEach([orders, fresh], createThread);
+    const logs: Array<string> = [];
+    for (const words of ["stop all", "Stop all.", "STOP ALL", "stop all!"]) {
+      logs.push(...(yield* stopAgain(send(orders, words, alice))));
+    }
+    // Two from outside on top of them are still only two.
+    const fromOutside = writePause("stop");
+    logs.push(...(yield* stopAgain(fromOutside)), ...(yield* stopAgain(fromOutside)));
+
+    const reasons = yield* interruptReasons(worker);
+    assert.lengthOf(reasons, 6);
+    assert.isTrue(reasons.every((reason) => reason === "All agents were stopped."));
+    yield* send(fresh, "agent work", agent);
+    assert.notInclude((yield* notices(fresh)).join("\n"), "outside T3");
+    assert.notInclude(logs, STREAK_LOG);
+
+    // A third from outside still counts when T3's own Stop now replaces it before the switch is next read.
+    const limits = yield* ResourceLimits.ResourceLimits;
+    logs.push(...(yield* stopAgain(Effect.andThen(fromOutside, limits.setPause("stop")))));
+    assert.include((yield* interruptReasons(worker)).at(-1), "pressed 3 times");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("P8: a streak that thins out ends, and the next one is logged again", () =>
+  Effect.gen(function* () {
+    const { governor, stopAgain } = yield* stoppedAgain(ThreadId.make("thread:p8:streaks"));
+    const fromOutside = writePause("stop");
+    const logs: Array<string> = [];
+    for (let press = 0; press < 3; press += 1) logs.push(...(yield* stopAgain(fromOutside)));
+    assert.deepEqual(
+      logs.filter((name) => name === STREAK_LOG),
+      [STREAK_LOG],
+    );
+
+    // Read again only once the first press has left the window, as the next arrives: two left plus the new one.
+    yield* TestClock.adjust(TIMING.outsideStopWindowMs - 70_000);
+    const next = yield* logged(Effect.andThen(fromOutside, governor.followPause));
+    assert.include(next, STREAK_LOG);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "P8: a read of the switch that finishes late doesn't count a press from outside twice",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const file = yield* pauseFile;
+      const stopAt = (at: number) => JSON.stringify({ version: 1, mode: "stop", at });
+      // The switch in memory, so each read runs to its end before anything else does unless it's held.
+      const onDisk = yield* Ref.make(stopAt(yield* Clock.currentTimeMillis));
+      const opened = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const holdNext = yield* Ref.make(false);
+      const limits = yield* ResourceLimits.ResourceLimits.pipe(
+        Effect.provide(
+          Layer.fresh(ResourceLimits.layer).pipe(
+            Layer.provide(
+              Layer.succeed(FileSystem.FileSystem, {
+                ...fs,
+                readFileString: (path, encoding) =>
+                  path !== file
+                    ? fs.readFileString(path, encoding)
+                    : Effect.gen(function* () {
+                        const text = yield* Ref.get(onDisk);
+                        if (yield* Ref.getAndSet(holdNext, false)) {
+                          yield* Deferred.succeed(opened, undefined);
+                          yield* Deferred.await(release);
+                        }
+                        return text;
+                      }),
+              }),
+            ),
+            Layer.provide(Layer.succeed(HostProcess.Platform, "win32")),
+            Layer.provide(Layer.succeed(ResourceLimits.TotalMemoryBytes, 128 * GiB)),
+          ),
+        ),
+      );
+      const pressFromOutside = Effect.gen(function* () {
+        yield* TestClock.adjust(1_000);
+        yield* Ref.set(onDisk, stopAt(yield* Clock.currentTimeMillis));
+      });
+
+      const logs = yield* logged(
+        Effect.gen(function* () {
+          // One read has the file's old text when the press lands and another read starts.
+          yield* Ref.set(holdNext, true);
+          const late = yield* Effect.forkChild(limits.refreshPause);
+          yield* Deferred.await(opened);
+          yield* pressFromOutside;
+          const next = yield* Effect.forkChild(limits.refreshPause);
+          yield* Effect.yieldNow;
+          yield* Deferred.succeed(release, undefined);
+          yield* Fiber.join(late);
+          yield* Fiber.join(next);
+          yield* limits.refreshPause;
+        }),
+      );
+      const thread = ThreadId.make("thread:p8:late-read");
+      assert.notInclude(logs, STREAK_LOG);
+      assert.isUndefined(yield* limits.outsideStopNotice(thread));
+
+      // That press counted once: two more make three.
+      for (let press = 0; press < 2; press += 1) {
+        yield* pressFromOutside;
+        yield* limits.refreshPause;
+      }
+      assert.include(yield* limits.outsideStopNotice(thread), "pressed 3 times");
+    }).pipe(Effect.provide(layerTest)),
+);
+
 /** This server, a provider, a server the provider keeps, a command's shell, and what the shell started. */
 const SERVER = process.pid;
 const row = (pid: number, parentPid: number, name = "a.exe") => ({

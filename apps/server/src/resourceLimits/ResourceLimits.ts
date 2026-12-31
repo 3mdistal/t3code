@@ -19,6 +19,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
+import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -32,9 +33,12 @@ import {
   manualPause,
   movedReason,
   movingReason,
+  outsideStopLine,
+  outsideStopStreak,
   type PauseOrder,
   pausedReason,
   type Provenance,
+  recentOutsideStops,
   startsForAlice,
   TIMING,
   waitingReason,
@@ -205,6 +209,19 @@ export type Admission =
 
 const ADMITTED: Admission = { admitted: true };
 
+/** Who pressed Stop now: T3 when it wrote the `at` itself, otherwise something outside it. */
+interface OutsideStops {
+  /** The Stop now `at` last read from or written to the file, already accounted for; null when it holds none. */
+  readonly onDisk: number | null;
+  /** When each Stop now from outside T3 was first read, within the streak window. */
+  readonly pressedAt: ReadonlyArray<number>;
+  /** The streak has been logged; cleared once it ends. */
+  readonly warned: boolean;
+}
+
+// Telling a thread again is harmless, so the oldest are forgotten past this.
+const MAX_TOLD_THREADS = 256;
+
 export const isOff = (snapshot: LimitsSnapshot, now: number) =>
   snapshot.offUntil !== null && snapshot.offUntil > now;
 
@@ -258,6 +275,13 @@ export class ResourceLimits extends Context.Reference<{
   readonly movedHold: (threadId: ThreadId) => Effect.Effect<string | undefined>;
   readonly overflow: Effect.Effect<OverflowMover | null>;
   readonly setOverflow: (mover: OverflowMover) => Effect.Effect<void>;
+  /**
+   * The line naming a streak of Stop nows from outside T3, for the notice of a thread a pause stops or holds.
+   * Undefined once the thread has been shown it this pause, and whenever there's no pause or no streak.
+   */
+  readonly outsideStopNotice: (threadId: ThreadId) => Effect.Effect<string | undefined>;
+  /** The thread's notice now shows that line, so it's spent until the pause ends. */
+  readonly outsideStopShown: (threadId: ThreadId) => Effect.Effect<void>;
   /** Reads the switch again, since other processes can set it too. */
   readonly refreshPause: Effect.Effect<ResourceLimitsPause | null>;
   readonly status: Effect.Effect<ResourceLimitsStatus | undefined>;
@@ -273,6 +297,8 @@ export class ResourceLimits extends Context.Reference<{
     movedHold: () => Effect.undefined,
     overflow: Effect.succeed(null),
     setOverflow: () => Effect.void,
+    outsideStopNotice: () => Effect.undefined,
+    outsideStopShown: () => Effect.void,
     refreshPause: Effect.succeed(null),
     status: Effect.undefined,
     read: Effect.succeed(UNLIMITED),
@@ -293,12 +319,22 @@ const make = Effect.fn("makeResourceLimits")(function* () {
   // Read before the first dispatch, so a restart while paused doesn't start anything, and a moved thread's
   // messages still wait to be forwarded.
   const moved = movedThreads(yield* readJson(movedFile));
+  const initialPause = yield* readPause;
   const snapshot = yield* Ref.make<LimitsSnapshot>({
     ...UNLIMITED,
     limits: effectiveLimits({}, platform, yield* TotalMemoryBytes),
-    pause: yield* readPause,
+    pause: initialPause,
     moved,
   });
+  // The Stop now already set at startup is a baseline nobody is credited with: T3 may have written it before a
+  // restart. The count and the threads told start over with each start.
+  const outsideStops = yield* Ref.make<OutsideStops>({
+    onDisk: initialPause?.mode === "stop" ? initialPause.at : null,
+    pressedAt: [],
+    warned: false,
+  });
+  // Threads whose notice already named the streak during this pause.
+  const told = new Set<ThreadId>();
   const overflow = yield* Ref.make<OverflowMover | null>(null);
 
   const movedHold = Effect.fn("ResourceLimits.movedHold")(function* (threadId: ThreadId) {
@@ -346,6 +382,9 @@ const make = Effect.fn("makeResourceLimits")(function* () {
       const launcher = input.message.senderThreadId ?? input.thread.lineage.parentThreadId;
       if (launcher != null && (yield* launchAnywayIn(launcher))) return ADMITTED;
     }
+    const outsideLine = pause === null ? undefined : yield* outsideStopNotice(input.thread.id);
+    // The hold notice is written with the command that asked for this admission.
+    if (outsideLine !== undefined) yield* outsideStopShown(input.thread.id);
     const updated = yield* Ref.updateAndGet(snapshot, (latest) =>
       latest.waiting.some((entry) => entry.threadId === input.thread.id)
         ? {
@@ -372,7 +411,7 @@ const make = Effect.fn("makeResourceLimits")(function* () {
       admitted: false,
       notice:
         pause !== null
-          ? pausedReason(now)
+          ? [pausedReason(now), outsideLine].filter((part) => part !== undefined).join(" ")
           : waitingReason({
               state,
               reading: updated.reading,
@@ -384,19 +423,80 @@ const make = Effect.fn("makeResourceLimits")(function* () {
     } satisfies Admission;
   });
 
-  const refreshPause = readPause.pipe(
+  /** Counts a Stop now `at` that T3 didn't write as a press from outside, and logs a streak once. */
+  const followOutsideStops = Effect.fn("ResourceLimits.followOutsideStops")(function* (
+    pause: ResourceLimitsPause | null,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    if (pause === null) yield* Effect.sync(() => told.clear());
+    const started = yield* Ref.modify(outsideStops, (current) => {
+      const stopAt = pause?.mode === "stop" ? pause.at : null;
+      const pressed = stopAt !== null && stopAt !== current.onDisk;
+      const recent = recentOutsideStops(current.pressedAt, now);
+      // A streak that has thinned out ends here, even when this read starts the next one.
+      const warned = current.warned && outsideStopStreak(recent, now) !== null;
+      const pressedAt = pressed ? [...recent, now] : recent;
+      const streak = outsideStopStreak(pressedAt, now);
+      return [
+        streak !== null && !warned ? streak : null,
+        {
+          onDisk: stopAt,
+          pressedAt,
+          warned: streak !== null,
+        },
+      ];
+    });
+    if (started !== null) {
+      yield* Effect.logWarning("resource-limits.outside-stop-streak", {
+        count: started.count,
+        windowMs: TIMING.outsideStopWindowMs,
+        lastAt: started.lastAt,
+      });
+    }
+  });
+
+  const outsideStopNotice = Effect.fn("ResourceLimits.outsideStopNotice")(function* (
+    threadId: ThreadId,
+  ) {
+    if ((yield* Ref.get(snapshot)).pause === null || told.has(threadId)) return undefined;
+    const streak = outsideStopStreak(
+      (yield* Ref.get(outsideStops)).pressedAt,
+      yield* Clock.currentTimeMillis,
+    );
+    return streak === null ? undefined : outsideStopLine(streak);
+  });
+
+  const outsideStopShown = (threadId: ThreadId) =>
+    Effect.sync(() => {
+      told.delete(threadId);
+      told.add(threadId);
+      for (const oldest of told) {
+        if (told.size <= MAX_TOLD_THREADS) break;
+        told.delete(oldest);
+      }
+    });
+
+  // The sweep and the pass both read the switch. A read that finished after a later one would pass off an `at`
+  // already accounted for as a new press, so every read, and `setPause` from its read through its write, take turns.
+  const switchLock = yield* Semaphore.make(1);
+
+  const readSwitch = readPause.pipe(
     Effect.tap((pause) => Ref.update(snapshot, (latest) => ({ ...latest, pause }))),
+    Effect.tap(followOutsideStops),
   );
+
+  const refreshPause = switchLock.withPermits(1)(readSwitch);
 
   const setPause = Effect.fn("ResourceLimits.setPause")(function* (order: PauseOrder) {
     if ((yield* Ref.get(snapshot)).limits === null) {
       return { supported: false, saved: false, wasPaused: false };
     }
-    const saved = yield* readPause;
+    // Read as every other read is, so a Stop now from outside that this replaces is still counted.
+    const saved = yield* readSwitch;
     const wasPaused = saved !== null;
     if (order === "resume") {
       yield* fs.remove(pauseFile).pipe(Effect.ignore);
-      const left = yield* refreshPause;
+      const left = yield* readSwitch;
       return { supported: true, saved: left === null, wasPaused };
     }
     // Asking to pause again keeps the start, so what Alice has typed since still counts as written during the
@@ -406,9 +506,16 @@ const make = Effect.fn("makeResourceLimits")(function* () {
         ? saved
         : { mode: order, at: yield* Clock.currentTimeMillis };
     const written = yield* writeJson(pauseFile, { version: 1, ...pause });
-    if (written) yield* Ref.update(snapshot, (latest) => ({ ...latest, pause }));
+    if (written) {
+      yield* Ref.update(snapshot, (latest) => ({ ...latest, pause }));
+      // T3's own, so the next read doesn't take it for a press from outside.
+      yield* Ref.update(outsideStops, (current) => ({
+        ...current,
+        onDisk: pause.mode === "stop" ? pause.at : null,
+      }));
+    }
     return { supported: true, saved: written, wasPaused };
-  });
+  }, switchLock.withPermits(1));
 
   const status = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
@@ -438,6 +545,8 @@ const make = Effect.fn("makeResourceLimits")(function* () {
     movedHold,
     overflow: Ref.get(overflow),
     setOverflow: (mover: OverflowMover) => Ref.set(overflow, mover),
+    outsideStopNotice,
+    outsideStopShown,
     refreshPause,
     status,
     read: Ref.get(snapshot),

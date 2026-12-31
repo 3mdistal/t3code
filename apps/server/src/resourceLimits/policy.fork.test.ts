@@ -45,6 +45,8 @@ import {
   newestInterruptible,
   nextState,
   offUntil,
+  outsideStopLine,
+  outsideStopStreak,
   pauseOrder,
   pauseOrderNotice,
   priorityRanks,
@@ -669,6 +671,37 @@ describe("manualPause", () => {
     { version: 1, mode: "finish", at: Number.NaN },
   ])("treats %j as no pause", (file) => {
     expect(manualPause(file)).toBeNull();
+  });
+});
+
+describe("outsideStopStreak", () => {
+  const minute = 60_000;
+  const now = 10 * minute;
+
+  it("needs three Stop nows from outside in the window", () => {
+    expect(outsideStopStreak([now - 40_000, now - 20_000], now)).toBeNull();
+    expect(outsideStopStreak([now - 40_000, now - 20_000, now], now)).toEqual({
+      count: 3,
+      lastAt: now,
+    });
+  });
+
+  it("forgets presses older than the window", () => {
+    const old = now - TIMING.outsideStopWindowMs;
+    expect(outsideStopStreak([old, now - 20_000, now], now)).toBeNull();
+    expect(outsideStopStreak([old, old + 1, now - 20_000, now], now)).toEqual({
+      count: 3,
+      lastAt: now,
+    });
+  });
+
+  it("says how many, when, and what to look for", () => {
+    const line = outsideStopLine({ count: 4, lastAt: now });
+    expect(line).toContain("Stop now has been pressed 4 times in the last 5 minutes");
+    expect(line).toContain("by something outside T3, such as a script or a scheduled job");
+    expect(line).toContain(
+      "find what keeps running `memgate stop` and stop it, then send `resume all`.",
+    );
   });
 });
 
