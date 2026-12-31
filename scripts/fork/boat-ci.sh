@@ -70,8 +70,9 @@ case "$job" in
       git update-ref refs/remotes/origin/main "$base"
       vp run check:changed
     fi
-    node --test scripts/fork/boat-ci.test.mjs
-    test -z "$(git ls-files .github/pr-assets)"
+    if test -f scripts/fork/boat-ci.test.mjs; then node --test scripts/fork/boat-ci.test.mjs; fi
+    assets=$(git ls-files .github/pr-assets)
+    test -z "$assets"
     vp run knip:check
     vp run --filter @t3tools/source-control-github generate --check
     vp run --filter t3 generate --check

@@ -113,6 +113,9 @@ async function main(target) {
   console.log(`All ${jobs.length} Linux jobs passed for ${start.commit}`);
 }
 
+if (typeof import.meta.main !== "boolean") {
+  throw new Error("Boat CI requires Node 24.2 or newer.");
+}
 if (import.meta.main) {
   await main(process.argv.length === 3 ? process.argv[2] : "");
 }
