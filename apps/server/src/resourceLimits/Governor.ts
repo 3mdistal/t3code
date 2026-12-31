@@ -64,6 +64,7 @@ import {
   stoppedNote,
   stoppedWorkNote,
   stoppedWorkNoteQueued,
+  THIS_MACHINE,
   TIMING,
   withDescendants,
   writtenDuringPause,
@@ -781,7 +782,7 @@ export const make = Effect.fn("makeResourceLimitsGovernor")(function* () {
   );
 
   const machineName = Option.match(environment, {
-    onNone: () => Effect.succeed("This machine"),
+    onNone: () => Effect.succeed(THIS_MACHINE),
     onSome: (service) => service.getDescriptor.pipe(Effect.map((descriptor) => descriptor.label)),
   });
 

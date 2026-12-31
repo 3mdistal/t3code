@@ -2239,23 +2239,23 @@ it.effect("P5: Alice's typed orders set the switch, start nothing, and leave a n
     assert.equal((yield* limits.read).pause?.mode, "finish");
     assert.equal(JSON.parse(yield* fs.readFileString(yield* pauseFile)).mode, "finish");
     const paused = yield* notices(threadId);
-    assert.include(paused.at(-1), "All agents paused at");
+    assert.include(paused.at(-1), "All agents paused on this machine at");
     assert.include(paused.at(-1), "resume all");
 
     yield* TestClock.adjust("1 second");
     yield* send(threadId, "stop all", alice);
     assert.deepEqual(yield* runs(threadId), ["cancelled", "cancelled"]);
     assert.equal((yield* limits.read).pause?.mode, "stop");
-    assert.include((yield* notices(threadId)).at(-1), "All agents stopped at");
+    assert.include((yield* notices(threadId)).at(-1), "All agents stopped on this machine at");
 
     yield* send(threadId, "resume all", alice);
     assert.deepEqual(yield* runs(threadId), ["cancelled", "cancelled", "cancelled"]);
     assert.isNull((yield* limits.read).pause);
     assert.isFalse(yield* fs.exists(yield* pauseFile));
-    assert.include((yield* notices(threadId)).at(-1), "All agents resumed at");
+    assert.include((yield* notices(threadId)).at(-1), "All agents resumed on this machine at");
 
     yield* send(threadId, "RESUME ALL!", alice);
-    assert.equal((yield* notices(threadId)).at(-1), "Nothing was paused.");
+    assert.equal((yield* notices(threadId)).at(-1), "Nothing was paused on this machine.");
 
     const projection = yield* orchestrator.getThreadProjection(threadId);
     assert.isTrue(projection.runs.every((run) => run.queuePosition === null));
