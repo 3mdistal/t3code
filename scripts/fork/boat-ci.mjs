@@ -1,8 +1,8 @@
-import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
-import { promisify } from "node:util";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeUtil from "node:util";
 
 const repo = "https://github.com/3mdistal/t3code.git";
 const base = "refs/heads/fork/main";
@@ -43,7 +43,9 @@ export function resolveTarget(target, listRefs) {
 
 function current(target) {
   return resolveTarget(target, (refs) =>
-    execFileSync("git", ["ls-remote", "--refs", repo, ...refs], { encoding: "utf8" }),
+    NodeChildProcess.execFileSync("git", ["ls-remote", "--refs", repo, ...refs], {
+      encoding: "utf8",
+    }),
   );
 }
 
@@ -62,15 +64,13 @@ export function verify(start, end, results) {
 
 async function main(target) {
   const start = current(target);
-  const dir = mkdtempSync(join(tmpdir(), "t3-boat-ci-"));
-  const installed = join(
-    homedir(),
-    ".ascii",
-    "bin",
-    process.platform === "win32" ? "boat.exe" : "boat",
-  );
-  const boat = existsSync(installed) ? installed : "boat";
-  const script = readFileSync(new URL("./boat-ci.sh", import.meta.url), "utf8");
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-boat-ci-"));
+  const bin = NodePath.join(NodeOS.homedir(), ".ascii", "bin");
+  const boat =
+    [NodePath.join(bin, "boat.exe"), NodePath.join(bin, "boat")].find((path) =>
+      NodeFS.existsSync(path),
+    ) ?? "boat";
+  const script = NodeFS.readFileSync(new URL("./boat-ci.sh", import.meta.url), "utf8");
   console.log("Checking", start, "Logs", dir);
   const results = new Map();
   await Promise.all(
@@ -94,15 +94,15 @@ async function main(target) {
         start.head ?? "",
       ];
       try {
-        const { stdout, stderr } = await promisify(execFile)(boat, args, {
+        const { stdout, stderr } = await NodeUtil.promisify(NodeChildProcess.execFile)(boat, args, {
           maxBuffer: 1024 * 1024,
         });
-        writeFileSync(join(dir, job + ".log"), stdout + stderr);
+        NodeFS.writeFileSync(NodePath.join(dir, job + ".log"), stdout + stderr);
         results.set(job, stdout.trim().split(/\r?\n/));
         console.log(stdout.trim());
       } catch (error) {
-        writeFileSync(
-          join(dir, job + ".log"),
+        NodeFS.writeFileSync(
+          NodePath.join(dir, job + ".log"),
           (error.stdout ?? "") + (error.stderr || error.message),
         );
         console.error(`${job} failed (${error.code ?? error.signal}). See ${dir}`);

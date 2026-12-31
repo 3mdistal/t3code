@@ -9,7 +9,7 @@ exec 3>&1
 exec >/tmp/job.log 2>&1
 trap 'rc=$?; if ((rc)); then tail -c 32000 /tmp/job.log >&3; fi' EXIT
 
-export CI=true RUNNER_TEMP=/tmp
+export CI=true RUNNER_TEMP=/tmp VP_DOWNLOAD_TIMEOUT=120
 git init -q repo
 cd repo
 git remote add origin https://github.com/3mdistal/t3code.git
@@ -42,7 +42,11 @@ else
   curl --retry 3 -fsSL https://viteplus.dev/install.sh | VP_VERSION="$version" VP_NODE_MANAGER=yes bash
   . "$HOME/.config/vite-plus/env"
   vp env default "$(node -p "require('./package.json').engines.node")"
-  vp i --frozen-lockfile
+  if ! vp i --frozen-lockfile 2>&1 | tee /tmp/install.log; then
+    grep -Eq 'ERR_PNPM_(TARBALL_FETCH|META_FETCH)|ECONNRESET|ETIMEDOUT' /tmp/install.log || exit 1
+    echo "Retrying a failed dependency download" >&3
+    vp i --frozen-lockfile
+  fi
 fi
 
 chromium() {
@@ -110,7 +114,9 @@ case "$job" in
     node --test .github/scripts/{asc-next-build-number.test.mjs,check-nightly-release.test.cjs,thread-transfer-report.test.cjs,vercel-deployment-output.test.cjs,workflow-credentials.test.cjs}
     export T3CODE_CLIENT_WIRE_BENCHMARK_REPORT_PATH=/tmp/t3code-client-wire-benchmark.md
     export T3CODE_CLIENT_WIRE_BENCHMARK_RESULT_PATH=/tmp/client-wire-benchmark.json
-    vp run --parallel --concurrency-limit 2 --filter '!t3' --filter '!@t3tools/monorepo' --filter '!@t3tools/web' test
+    # Keep the mobile suite's cold imports inside the standard five-second timeout.
+    vp run --filter @t3tools/mobile-nitro test --maxWorkers=2
+    vp run --parallel --concurrency-limit 2 --filter '!@t3tools/mobile-nitro' --filter '!t3' --filter '!@t3tools/monorepo' --filter '!@t3tools/web' test
     test -s /tmp/client-wire-benchmark.json ;;
   rust)
     for crate in resource-monitor kde-snap-shot hyprland-snap-shot; do
