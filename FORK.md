@@ -612,6 +612,17 @@ unless the user has set a manual project order. Filters never change the sort or
 - Tests: `apps/web/src/components/sidebar/sidebarView.fork.test.ts` and
   `SidebarFilterMenu.fork.browser.test.tsx`.
 
+### Busy threads in named groups (`fork:`)
+
+On desktop and web, a busy thread moves into Working and returns to its group when it finishes or
+needs input. Idle members stay put. Collapsing the group in either section leaves the other section
+alone. A pin still keeps the group in Pinned. Mobile keeps its existing group placement.
+
+- `packages/client-runtime/src/state/threadList.ts` partitions the rows.
+  `threadList.fork.test.ts` checks placement and return.
+- `apps/web/src/components/Sidebar.tsx` opts in and applies the same rule during a drop.
+  `sidebar/SidebarThreadGroup.tsx` keeps collapse state separate.
+
 ### Working section and grouped rows in the boring sidebar (`fork:`)
 
 The Working section setting (General) now applies to the boring sidebar too. Working and monitoring threads sit in
