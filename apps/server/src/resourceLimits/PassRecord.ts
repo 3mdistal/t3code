@@ -42,6 +42,7 @@ export type PassPhase =
   | "interrupt"
   | "ranks"
   | "resume"
+  | "place-in-line"
   | "overflow"
   | "state-file";
 

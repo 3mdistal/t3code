@@ -45,8 +45,10 @@ import {
   newestInterruptible,
   nextState,
   offUntil,
+  pausedReason,
   pauseOrder,
   pauseOrderNotice,
+  placeInLine,
   priorityRanks,
   releaseDue,
   releaseOrder,
@@ -56,6 +58,7 @@ import {
   stoppableWork,
   TIMING,
   typedInContext,
+  withPlaceInLine,
   withStoredTypedIn,
   writtenDuringPause,
 } from "./policy.ts";
@@ -732,6 +735,46 @@ describe("writtenDuringPause", () => {
     } as const;
     expect(writtenDuringPause(tagged, 99, pause)).toBe(false);
     expect(writtenDuringPause(tagged, 100, pause)).toBe(true);
+  });
+});
+
+describe("placeInLine", () => {
+  const at = Date.UTC(2026, 11, 15, 6, 17);
+  const place = (position: number) =>
+    placeInLine({ position, startsAt: at + (position - 1) * TIMING.releaseSpacingMs, at });
+
+  it("names the next thread, then each place by its ordinal", () => {
+    const words = [1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 111].map(
+      (position) => / (\S+) in line/.exec(place(position))?.[1],
+    );
+    expect(words).toEqual([
+      "next",
+      "2nd",
+      "3rd",
+      "4th",
+      "11th",
+      "12th",
+      "13th",
+      "21st",
+      "22nd",
+      "23rd",
+      "111th",
+    ]);
+  });
+
+  it("leads the hold notice, replaces the place it had, and comes off again", () => {
+    const held = pausedReason(at - 3 * 3_600_000);
+    const third = withPlaceInLine(held, place(3));
+    expect(third.startsWith(`${place(3)} Held at `)).toBe(true);
+    expect(withPlaceInLine(third, place(2))).toBe(`${place(2)} ${held}`);
+    expect(withPlaceInLine(third, null)).toBe(held);
+    expect(withPlaceInLine(held, null)).toBe(held);
+    // Without a time while the thread ahead can't start, and the first version's wording still comes off.
+    const timeless = placeInLine({ position: 2, startsAt: null, at });
+    expect(timeless).toMatch(/: 2nd in line\.$/);
+    expect(withPlaceInLine(withPlaceInLine(third, timeless), place(2))).toBe(`${place(2)} ${held}`);
+    const first = `Waiting to start as of 10:17 PM: 2nd in line, due by about 10:20 PM. ${held}`;
+    expect(withPlaceInLine(first, null)).toBe(held);
   });
 });
 
