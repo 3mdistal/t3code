@@ -1,5 +1,4 @@
-// fork: a bare `#123` in an assistant reply links to the pull request it names, so a reply doesn't depend on its
-// agent writing the link. See FORK.md, "Pull request numbers in replies link".
+// fork: link `#123` and `PR 123` in assistant replies. See FORK.md, "Pull request numbers in replies link".
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import type { MarkdownExtensions } from "../../markdown/wordsHast";
 
@@ -41,6 +40,8 @@ export function knownPullRequest(url: string): KnownPullRequest | null {
 
 const PLACEHOLDER_REPOSITORY = "https://github.com/_/_";
 const REFERENCE_TEXT = /^(?:(.+))?#([1-9]\d*)$/u;
+const PR_NUMBER =
+  /(?<![\p{L}\p{N}_./\\@#-])PR[ \t]+([1-9]\d*)(?![\p{L}\p{N}_#/-]|\.[\p{L}\p{N}_]|[,'’\p{Zs}]\d)/gu;
 
 const trimSlash = (url: string) => url.replace(/\/+$/u, "");
 const repositoryKey = (url: string) => trimSlash(url).toLowerCase();
@@ -49,15 +50,30 @@ const distinctRepositories = (pullRequests: ReadonlyArray<KnownPullRequest>) => 
   ...new Map(pullRequests.map((pr) => [repositoryKey(pr.repositoryUrl), pr])).values(),
 ];
 
+/** Only hash references can use the thread's repository to break a tie or guess a destination. */
+export function findReplyPullRequestLinks(
+  text: string,
+  sources: ReplyPullRequestSources,
+): ReadonlyArray<ReplyPullRequestLink> {
+  const links = findHashLinks(text, sources);
+  if (!text.includes("PR")) return links;
+
+  for (const match of text.matchAll(PR_NUMBER)) {
+    const number = Number(match[1]);
+    const matches = distinctRepositories(sources.known.filter((pr) => pr.number === number));
+    if (matches.length === 1) {
+      links.push({ index: match.index, text: match[0], url: matches[0]!.url, reference: false });
+    }
+  }
+  return links.sort((a, b) => a.index - b.index);
+}
+
 /**
  * Finds pull request numbers in `text`: the thread's own first, then another thread's (in one repository, or the
  * thread's), then a guess in the thread's repository no higher than a pull request seen there. `owner/repo#123`
  * names its repository; `repo#123` needs one known repository with that name.
  */
-export function findReplyPullRequestLinks(
-  text: string,
-  sources: ReplyPullRequestSources,
-): ReadonlyArray<ReplyPullRequestLink> {
+function findHashLinks(text: string, sources: ReplyPullRequestSources): ReplyPullRequestLink[] {
   // GitHub's own grammar for a reference, so a number reads the same here as in a pull request's description.
   const references = sourceControlClients
     .get("github")
