@@ -41,6 +41,7 @@ import {
   GiB,
   headroomGiB,
   heldLaunchesNote,
+  hersToRun,
   type HostReading,
   interruptedNote,
   latestUserMessage,
@@ -66,7 +67,6 @@ import {
   stoppedWorkNoteQueued,
   TIMING,
   withDescendants,
-  writtenDuringPause,
 } from "./policy.ts";
 import { ProcessTree } from "./ProcessTree.ts";
 import {
@@ -145,6 +145,16 @@ const MAX_RANK_HOPS = 10;
 const MAX_PRIORITY_BYTES = 1024 * 1024;
 
 const STOPPED_REASON = "All agents were stopped.";
+
+/** What `state.json` last saved of the waiting list and Alice's resumes, to tell when they've changed. */
+const savedKey = (
+  waiting: ReadonlyArray<WaitingThread>,
+  resumed: ReadonlyMap<string, { readonly at: number }>,
+) =>
+  JSON.stringify([
+    waiting.map((entry) => entry.threadId),
+    [...resumed].map(([runId, entry]) => [runId, entry.at]),
+  ]);
 
 const waitsOnAlice = (shell: OrchestrationV2ThreadShell) =>
   shell.pendingRuntimeRequest !== null && shell.pendingRuntimeRequest.blocking !== false;
@@ -263,21 +273,60 @@ export const make = Effect.fn("makeResourceLimitsGovernor")(function* () {
         : [],
     );
 
-  /** Whether Alice wrote this thread's latest message during the pause, which makes its work hers to keep. */
+  /**
+   * Whether Alice wrote this thread's latest message during the pause, or started the run that's working there by
+   * hand since (Resume or Send now), which makes its work hers to keep. The run is looked up itself, since a message
+   * she sent earlier, such as a steer, can be newer than the queued one she started.
+   */
   const hersSincePause = Effect.fn("ResourceLimitsGovernor.hersSincePause")(function* (
-    threadId: ThreadId,
+    shell: Pick<OrchestrationV2ThreadShell, "id" | "activeRunId" | "latestRunId">,
     pause: ResourceLimitsPause,
   ) {
+    const runId = shell.activeRunId ?? shell.latestRunId;
+    const { resumed } = yield* limits.read;
+    if (hersToRun(undefined, runId === null ? undefined : resumed.get(runId)?.at, pause)) {
+      return true;
+    }
     const records = yield* projections
-      .getThreadRecords(threadId, ["messages", "runs"], { messageRoles: ["user"] })
+      .getThreadRecords(shell.id, ["messages", "runs"], { messageRoles: ["user"] })
       .pipe(Effect.option);
     const latest = Option.isSome(records)
       ? latestUserMessage(records.value.messages, records.value.runs)
       : undefined;
-    return (
-      latest !== undefined &&
-      writtenDuringPause(latest, DateTime.toEpochMillis(latest.createdAt), pause)
+    return hersToRun(latest, undefined, pause);
+  });
+
+  /**
+   * Forgets each run Alice started by hand once it has ended, or its thread can't be read. Until then a restart keeps
+   * it, since recovery can hold or resend it again.
+   */
+  const forgetEndedResumes = Effect.gen(function* () {
+    const { resumed } = yield* limits.read;
+    if (resumed.size === 0) return;
+    const threadIds = new Set([...resumed.values()].map((entry) => entry.threadId));
+    const live = new Set<string>();
+    yield* Effect.forEach(
+      threadIds,
+      (threadId) =>
+        projections.getThreadRecords(threadId, ["runs"]).pipe(
+          Effect.map(({ runs }) => {
+            for (const run of runs) {
+              if (!ThreadManagement.isTerminalRunStatus(run.status)) live.add(run.id);
+            }
+          }),
+          Effect.ignore,
+        ),
+      { concurrency: 8, discard: true },
     );
+    // A Resume recorded while this read is kept: its entry isn't the one read.
+    yield* limits.update((snapshot) => ({
+      ...snapshot,
+      resumed: new Map(
+        [...snapshot.resumed].filter(
+          ([runId, entry]) => resumed.get(runId) !== entry || live.has(runId),
+        ),
+      ),
+    }));
   });
 
   /**
@@ -303,7 +352,7 @@ export const make = Effect.fn("makeResourceLimitsGovernor")(function* () {
       shells.filter(
         (shell) => shell.activeRunId !== null || (shell.pendingBackgroundTasks?.length ?? 0) > 0,
       ),
-      (shell) => hersSincePause(shell.id, pause),
+      (shell) => hersSincePause(shell, pause),
       { concurrency: 8 },
     );
     const reading = hers.length > 0 ? rows?.filter((row) => row.createdAt < pause.at * 1000) : rows;
@@ -383,7 +432,11 @@ export const make = Effect.fn("makeResourceLimitsGovernor")(function* () {
   ) =>
     Effect.filter(
       runningTurns(shells, now).filter(interruptible),
-      ({ threadId }) => Effect.map(hersSincePause(threadId, pause), (hers) => !hers),
+      ({ threadId, runId }) =>
+        Effect.map(
+          hersSincePause({ id: threadId, activeRunId: runId, latestRunId: runId }, pause),
+          (hers) => !hers,
+        ),
       { concurrency: 8 },
     );
 
@@ -437,7 +490,7 @@ export const make = Effect.fn("makeResourceLimitsGovernor")(function* () {
           shell.pendingBackgroundTasks ?? [],
           delegatedThreadIds(subagents),
         );
-        return work.length > 0 && !(yield* hersSincePause(shell.id, pause)) ? [shell] : [];
+        return work.length > 0 && !(yield* hersSincePause(shell, pause)) ? [shell] : [];
       }),
       { concurrency: 8 },
     );
@@ -514,16 +567,18 @@ export const make = Effect.fn("makeResourceLimitsGovernor")(function* () {
 
   /**
    * The waiting list is how a restart knows what to release, and a pass only saves it every 15 s. Stop now
-   * is often followed by shutting down, so a change is saved within a second.
+   * is often followed by shutting down, so a change is saved within a second, as is a Resume of Alice's.
    */
   const saveWaiting = Effect.gen(function* () {
-    const { waiting } = yield* limits.read;
-    const threads = waiting.map((entry) => entry.threadId).join();
-    if (threads === (yield* Ref.get(savedWaiting))) return;
+    const { waiting, resumed } = yield* limits.read;
+    const key = savedKey(waiting, resumed);
+    if (key === (yield* Ref.get(savedWaiting))) return;
     const saved = yield* readJson(files.state);
     if (saved === null || typeof saved !== "object") return;
-    if (yield* writeJson(files.state, { ...saved, waiting })) {
-      yield* Ref.set(savedWaiting, threads);
+    if (
+      yield* writeJson(files.state, { ...saved, waiting, resumed: Object.fromEntries(resumed) })
+    ) {
+      yield* Ref.set(savedWaiting, key);
     }
   });
 
@@ -1101,6 +1156,8 @@ export const make = Effect.fn("makeResourceLimitsGovernor")(function* () {
     const availableRounded =
       reading === null ? null : Math.round((reading.availableBytes / GiB) * 10) / 10;
     yield* record.phase("state-file");
+    yield* forgetEndedResumes;
+    const { resumed } = yield* limits.read;
     yield* writeJson(files.state, {
       version: STATE_VERSION,
       source: "t3",
@@ -1118,8 +1175,9 @@ export const make = Effect.fn("makeResourceLimitsGovernor")(function* () {
       growingSince,
       lastInterruptAt,
       interruptedRunIds,
+      resumed: Object.fromEntries(resumed),
     });
-    yield* Ref.set(savedWaiting, published.waiting.map((entry) => entry.threadId).join());
+    yield* Ref.set(savedWaiting, savedKey(published.waiting, resumed));
 
     const blocked = held.filter((item) => item.blocked);
     const oldest = held.find((item) => !released.has(item.entry.threadId));
@@ -1197,7 +1255,7 @@ export const make = Effect.fn("makeResourceLimitsGovernor")(function* () {
         })
       : [];
     yield* limits.update((snapshot) => ({ ...snapshot, waiting }));
-    yield* Ref.set(savedWaiting, waiting.map((entry) => entry.threadId).join());
+    yield* Ref.set(savedWaiting, savedKey(waiting, (yield* limits.read).resumed));
     const lastReleaseAt = number(saved.lastReleaseAt);
     yield* Ref.update(memory, (current) => ({
       ...current,

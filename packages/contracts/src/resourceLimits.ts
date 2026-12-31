@@ -1,7 +1,7 @@
 // fork: limits. Per-machine memory and CPU limits; see FORK.md.
 import * as Schema from "effect/Schema";
 
-import { EnvironmentId, NonNegativeInt, PositiveInt } from "./baseSchemas.ts";
+import { EnvironmentId, NonNegativeInt, PositiveInt, type RunId } from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
 
 const GiB = Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 16_384 }));
@@ -168,3 +168,10 @@ export const ResourceLimitsStatus = Schema.Struct({
   limits: EffectiveResourceLimits,
 });
 export type ResourceLimitsStatus = typeof ResourceLimitsStatus.Type;
+
+/**
+ * The ID of the notice the limits leave on a run they hold, as the server's `runSignalTurnItem` derives it for the
+ * `limits-hold` signal. A held run that has one waits for the limits or a pause, and Resume starts it.
+ */
+export const limitsHoldNoticeId = (runId: RunId) =>
+  `turn-item:run:${encodeURIComponent(runId)}:signal:limits-hold`;
