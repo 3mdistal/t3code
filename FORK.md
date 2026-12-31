@@ -842,6 +842,23 @@ unchanged, since the new rule stops where the preview or a terminal has focus.
 - `docs/user/keybindings.md`: names the default.
 - Tests: `apps/web/src/components/chat/AssistantSelectionToolbar.fork.browser.test.tsx`.
 
+### Boat CI
+
+If GitHub Actions rejects a dispatch before it creates a run, use a trusted checkout of this fork with Node
+24.2 or newer, Git and an authenticated Boat CLI. Run `node scripts/fork/boat-ci.mjs 123` for PR #123 or
+`node scripts/fork/boat-ci.mjs --main` for the current `fork/main`. No local dependency install is needed.
+
+The command runs all 15 Linux jobs in separate temporary large machines without stored Boat secrets. Each
+machine fetches the exact public commit. For PRs it checks both parents of GitHub's merge commit against
+`fork/main` and the PR head. The command prints the revisions and a temporary directory with per-job logs.
+If a ref moves or a job fails, inspect the logs and rerun. A missing merge ref can mean GitHub is still
+computing the merge or that the PR has conflicts.
+
+Boat cannot run the macOS native lint. PRs that require it fail the Linux fallback. A successful run is
+local evidence only. It never posts a GitHub check, promotes a sync, publishes a release or installs an update.
+If the generated Fork CI workflow changes, compare its jobs with `scripts/fork/boat-ci.sh` before updating
+the workflow blob ID there. Run `node --test scripts/fork/boat-ci.test.mjs` to check the result handling.
+
 ### Fork CI, release and sync (`fork:`)
 
 - Only the fork's own workflows run here: `fork-ci.yml`, `fork-release.yml`, `fork-windows-tests.yml`,
