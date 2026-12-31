@@ -621,7 +621,8 @@ alone. A pin still keeps the group in Pinned. Mobile keeps its existing group pl
 - `packages/client-runtime/src/state/threadList.ts` partitions the rows.
   `threadList.fork.test.ts` checks placement and return.
 - `apps/web/src/components/Sidebar.tsx` opts in and applies the same rule during a drop.
-  `sidebar/SidebarThreadGroup.tsx` keeps collapse state separate.
+  `sidebar/SidebarThreadGroup.tsx` keeps collapse state separate. `sidebar/sidebarView.ts` includes
+  busy members when moving a group in Active so their return doesn't undo the move.
 
 ### Working section and grouped rows in the boring sidebar (`fork:`)
 

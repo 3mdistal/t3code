@@ -1,7 +1,12 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { partitionThreadList } from "@t3tools/client-runtime/state/thread-list";
+import { ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { makeThreadFixture } from "../../test-fixtures";
+import { planSidebarGroupMove } from "../Sidebar.logic";
 import {
+  activeGroupMoveMembers,
   clearSidebarViewFilters,
   countSidebarViewFilters,
   DEFAULT_SIDEBAR_VIEW,
@@ -26,6 +31,41 @@ import {
 } from "./sidebarView";
 
 // fork: sidebar filter and sort, see FORK.md.
+
+it("keeps a group below its neighbor when the first member returns from Working", () => {
+  const now = "2026-06-02T00:00:00.000Z";
+  const member = (id: string, group: string, key: string) =>
+    makeThreadFixture({
+      id: ThreadId.make(id),
+      group: { id: group, name: group },
+      activeOrderKey: key,
+      activeOrderAt: now,
+      createdAt: "2026-06-01T00:00:00.000Z",
+    });
+  const first = member("a", "group", "b");
+  const second = member("b", "group", "c");
+  const neighbor = member("c", "other", "m");
+  const threads = [first, second, neighbor];
+  const members = activeGroupMoveMembers([second], [first], threads);
+  const assignments = planSidebarGroupMove({
+    members: members.map((thread) => thread.id),
+    target: { section: "active", bounds: { before: neighbor.id, after: null } },
+    keysById: new Map(threads.map((thread) => [thread.id, thread.activeOrderKey])),
+    reorderableKeys: new Set(threads.map((thread) => thread.id)),
+  });
+  const placed = threads.map((thread) => {
+    const move = assignments?.find((entry) => entry.id === thread.id);
+    return move ? { ...thread, activeOrderKey: move.orderKey } : thread;
+  });
+  const layout = partitionThreadList({
+    threads: placed,
+    now,
+    workingShelfEnabled: true,
+    includeGroupedInWorking: true,
+    isWorking: () => false,
+  });
+  expect(layout.activeThreads.map((thread) => thread.id)).toEqual(["c", "a", "b"]);
+});
 
 const facts = (overrides: Partial<SidebarViewThreadFacts> = {}): SidebarViewThreadFacts => ({
   tags: [],

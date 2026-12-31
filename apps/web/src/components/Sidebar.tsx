@@ -31,6 +31,7 @@ import {
 import { SidebarFilterMenu } from "./sidebar/SidebarFilterMenu";
 import { SidebarViewFolderHeader } from "./sidebar/SidebarViewFolderHeader";
 import {
+  activeGroupMoveMembers,
   clearSidebarViewFilters,
   countSidebarFilterFacets,
   countSidebarViewFilters,
@@ -972,28 +973,23 @@ function isOptimisticDropReleased(input: {
   if (canonicalSection !== optimisticDrop.section) return false;
   if (optimisticDrop.clearsSnooze && thread.snoozedUntil != null) return false;
   const destinationKeys = optimisticDrop.section === "pinned" ? pinnedKeys : activeKeys;
-  const canonicalDestination = destinationKeys.flatMap((key) => {
-    const canonical = canonicalByKey.get(key);
-    return canonical === undefined ? [] : [canonical];
-  });
-  const keyByThread = new Map(
-    canonicalDestination.map((thread) => [
-      scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
-      (optimisticDrop.section === "pinned" ? thread.pinOrderKey : thread.activeOrderKey) ?? null,
-    ]),
-  );
+  // fork: a group move can assign keys to members still in Working. See FORK.md.
+  const storedKey = (key: string) => {
+    const row = canonicalByKey.get(key);
+    return (optimisticDrop.section === "pinned" ? row?.pinOrderKey : row?.activeOrderKey) ?? null;
+  };
   const heldOrder = optimisticDrop.order;
   const heldKeys = new Set(heldOrder);
   const membershipChanged =
     destinationKeys.length !== heldOrder.length ||
     destinationKeys.some((key) => !heldKeys.has(key));
   const foreignKeyLanded = destinationKeys.some((threadKey) => {
-    const currentKey = keyByThread.get(threadKey) ?? null;
+    const currentKey = storedKey(threadKey);
     if (currentKey === (optimisticDrop.keysAtDrop.get(threadKey) ?? null)) return false;
     return currentKey !== optimisticDrop.assignedKeys.get(threadKey);
   });
   const allAssignmentsLanded = [...optimisticDrop.assignedKeys].every(
-    ([threadKey, orderKey]) => keyByThread.get(threadKey) === orderKey,
+    ([threadKey, orderKey]) => storedKey(threadKey) === orderKey,
   );
   return membershipChanged || foreignKeyLanded || allAssignmentsLanded;
 }
@@ -2615,9 +2611,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     connectedEnvironmentIds.map((environmentId) => ({ environmentId })),
     AuthOrchestrationOperateScope,
   );
+  // fork: a collapsed Working shelf hides members from navigation, not group moves. See FORK.md.
+  const hiddenWorking = workingShelfExpanded
+    ? null
+    : new Map(workingThreads.map((thread) => [threadShellKey(thread), thread]));
+  const moveThread = (key: string) => threadByKey.get(key) ?? hiddenWorking?.get(key);
   const reorderableKeys = new Set(
     [...draggableThreadKeys].filter((key) => {
-      const thread = threadByKey.get(key);
+      const thread = moveThread(key);
       return thread && operableEnvironments.has(thread.environmentId);
     }),
   );
@@ -2641,14 +2642,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       const current = pinned ? pinnedKeys : activeKeys;
       if (order.every((key, index) => key === current[index])) return null;
       // Unpinned members of a pinned group follow its pinned members and hold no place of their own.
-      const members = outline.members.filter((member) => !pinned || member.pinnedAt != null);
+      // fork: move busy siblings too, but anchor the drop on a visible row. See FORK.md.
+      const members = pinned
+        ? outline.members.filter((member) => member.pinnedAt != null)
+        : activeGroupMoveMembers(outline.members, workingThreads, searchableThreads);
       const assignments = planSidebarGroupMove({
         members: members.map(threadShellKey),
         target,
         keysById: pinned ? pinnedKeysById : activeKeysById,
         reorderableKeys,
       });
-      const thread = members[0];
+      const thread = pinned ? members[0] : outline.members[0];
       if (!assignments || !thread) return null;
       return {
         target,
@@ -2748,7 +2752,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     if (
       !checkThreadOperations(
         [activeKey, ...assignments.map(({ id }) => id)].flatMap((key) => {
-          const thread = threadByKey.get(key);
+          const thread = moveThread(key); // fork: see FORK.md.
           return thread ? [thread] : [];
         }),
       )
@@ -2849,7 +2853,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       const keyWrites =
         plan.kind === "pin" ? plan.extraAssignments : plan.kind === "none" ? [] : plan.assignments;
       for (const assignment of keyWrites) {
-        const thread = threadByKey.get(assignment.id);
+        const thread = moveThread(assignment.id); // fork: see FORK.md.
         if (thread === undefined) continue;
         const ref = scopeThreadRef(thread.environmentId, thread.id);
         if (
