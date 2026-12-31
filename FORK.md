@@ -857,7 +857,7 @@ computing the merge or that the PR has conflicts.
 Boat cannot run the macOS native lint. PRs that require it fail the Linux fallback. A successful run is
 local evidence only. It never posts a GitHub check, promotes a sync, publishes a release or installs an update.
 If the generated Fork CI workflow changes, compare its jobs with `scripts/fork/boat-ci.sh` before updating
-the workflow blob ID there. Run `node --test scripts/fork/boat-ci.test.mjs` to check the result handling.
+the workflow blob ID there. Run `vp test run scripts/fork/boat-ci.test.mjs` to check the result handling.
 
 ### Fork CI, release and sync (`fork:`)
 

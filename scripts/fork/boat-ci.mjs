@@ -2,6 +2,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 import * as NodeUtil from "node:util";
 
 const repo = "https://github.com/3mdistal/t3code.git";
@@ -113,9 +114,6 @@ async function main(target) {
   console.log(`All ${jobs.length} Linux jobs passed for ${start.commit}`);
 }
 
-if (typeof import.meta.main !== "boolean") {
-  throw new Error("Boat CI requires Node 24.2 or newer.");
-}
-if (import.meta.main) {
+if (import.meta.main ?? NodeURL.pathToFileURL(process.argv[1] ?? "").href === import.meta.url) {
   await main(process.argv.length === 3 ? process.argv[2] : "");
 }
