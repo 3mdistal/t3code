@@ -1,6 +1,9 @@
 // fork: sidebar filter and sort, see FORK.md.
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { sortWorkingThreadsBySend } from "@t3tools/client-runtime/state/thread-inbox";
+import {
+  sortInboxThreadsByReturn,
+  sortWorkingThreadsBySend,
+} from "@t3tools/client-runtime/state/thread-inbox";
 import {
   hasUnseenCompletion,
   resolveThreadListStatus,
@@ -13,6 +16,19 @@ import { msg } from "gt-react";
 import { readLocalStorageValue, useLocalStorage } from "~/hooks/useLocalStorage";
 import { m, type MessageResolver } from "~/i18n/messages";
 import { resolveThreadLastVisitedAt } from "../Sidebar.logic";
+
+// A group dragged in Active must keep its new position when its busy members return.
+export function activeGroupMoveMembers(
+  members: readonly EnvironmentThreadShell[],
+  working: readonly EnvironmentThreadShell[],
+  context: readonly EnvironmentThreadShell[],
+) {
+  const id = members[0]?.group?.id;
+  if (!id) return members;
+  const busy = working.filter((thread) => thread.group?.id === id);
+  if (busy.length === 0) return members;
+  return sortInboxThreadsByReturn([...members, ...busy], undefined, context);
+}
 
 export const SIDEBAR_STATUS_FILTERS = [
   "needs-you",
