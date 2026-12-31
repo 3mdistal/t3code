@@ -57,6 +57,12 @@ to the optional thread snapshot field. Orchestrator calls pullRequestsAtSend at 
 The optional message field survives subsequent syncs without a migration. See
 `apps/server/src/orchestration-v2/pullRequestsAtSend.fork.test.ts` and the GitHub summary tests.
 
+When the server discards an obsolete queued pull request update, it records the reason on
+the existing canceled run. This lets a local consumer distinguish cleanup from an explicit
+cancellation of the very same alert. An absent reason is unknown. Stop remains independent
+evidence even when cleanup follows it. The optional field needs no migration and grants no
+permission. See `apps/server/src/orchestration-v2/PullRequestQueue.fork.test.ts`.
+
 ### Pin automatic launches to Astra (`fork:`)
 
 The optional server environment variable `T3_ASTRA_INSTANCE` names **one concrete Codex instance ID**
